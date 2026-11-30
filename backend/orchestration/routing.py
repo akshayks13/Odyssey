@@ -40,7 +40,7 @@ _EDIT_ENTRY_TO_EDGE = {
 
 def route_entry(state: TripState) -> str:
     """A run starts at the Trip Analyst (new plan) or the Edit Router (a user edit)."""
-    return "revise" if state.get("edit_request") else "plan"
+    return "revise" if state.get("edit_request") or state.get("edit_directive") else "plan"
 
 
 def route_after_edit(state: TripState) -> str:

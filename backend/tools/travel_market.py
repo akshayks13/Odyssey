@@ -2,61 +2,76 @@
 means no quote — never an invented hotel or fare."""
 from __future__ import annotations
 
+from datetime import date as calendar_date
+
 from langchain_core.tools import tool
+from pydantic import BaseModel, Field, FiniteFloat, StrictBool, ValidationError
 
-from llm import llm_json, llm_provider_name
+from llm import estimate_source, llm_json
+from tools.cache import ExpiringCache
 
-_hotel_cache: dict[tuple[str, str], list[dict]] = {}
-_transport_cache: dict[tuple[str, str, str], dict] = {}
-
-
-def _llm_source() -> str:
-    return (llm_provider_name() or "llm").split(":")[0]
+_hotel_cache = ExpiringCache(6 * 3600)
+_transport_cache = ExpiringCache(3600)
 
 
-def _llm_hotels(destination: str, budget_tier: str) -> list[dict]:
+class HotelEstimate(BaseModel):
+    name: str = Field(min_length=1, max_length=160)
+    area: str = Field(default="", max_length=120)
+    price_per_night_inr: FiniteFloat = Field(gt=0, le=1_000_000)
+    rating: FiniteFloat = Field(default=4.0, ge=1, le=5)
+
+
+class TransitEstimate(BaseModel):
+    available: StrictBool
+    duration_hours: FiniteFloat = Field(gt=0, le=72)
+    price_inr: FiniteFloat = Field(gt=0, le=1_000_000)
+    origin_terminal: str = Field(default="", max_length=160)
+    destination_terminal: str = Field(default="", max_length=160)
+    operator: str = Field(default="", max_length=160)
+    note: str = Field(default="", max_length=250)
+
+
+def _llm_hotels(destination: str, budget_tier: str, check_in: str, nights: int, travellers: int) -> list[dict]:
     data = llm_json(
         "You list real hotels a traveller could book in this city. "
         "Reply ONLY with JSON.",
         (
             f"List 5 distinct hotels in {destination} for a {budget_tier}-tier stay. "
             "Use real property names for that city (not '{destination} Inn'). "
-            "Include a mix: 2 cheaper, 2 mid, 1 nicer. Prices in INR per night. "
+            f"Estimate INR per room per night for {travellers} traveller(s), {nights} night(s)"
+            + (f" starting {check_in}. " if check_in else ". ")
+            + "Include a mix: 2 cheaper, 2 mid, 1 nicer. "
             'Schema: {"hotels":[{"name":str,"area":str,"price_per_night_inr":number,"rating":number}]}'
         ),
     )
     hotels: list[dict] = []
     seen: set[str] = set()
-    for row in data.get("hotels") or []:
-        if not isinstance(row, dict):
-            continue
+    rows = data.get("hotels")
+    for row in rows[:12] if isinstance(rows, list) else []:
         try:
-            name = str(row.get("name") or "").strip()
-            price = float(row.get("price_per_night_inr") or 0)
-            rating = float(row.get("rating") or 4.0)
-        except (TypeError, ValueError):
+            estimate = HotelEstimate.model_validate(row)
+        except ValidationError:
             continue
-        if not name or price <= 0 or name.lower() in seen:
+        name = estimate.name.strip()
+        if not name or name.casefold() in seen:
             continue
-        seen.add(name.lower())
-        area = str(row.get("area") or "").strip()
-        hotels.append(
-            {
-                "name": f"{name} ({area})" if area else name,
-                "price_per_night_inr": round(price, 2),
-                "rating": max(1.0, min(5.0, rating)),
-                "source": _llm_source(),
-            }
-        )
+        seen.add(name.casefold())
+        area = estimate.area.strip()
+        hotels.append({
+            "name": f"{name} ({area})" if area else name,
+            "price_per_night_inr": round(estimate.price_per_night_inr, 2),
+            "rating": estimate.rating,
+            "source": estimate_source(data),
+        })
     return hotels[:5]
 
 
-def _resolve_hotels(destination: str, budget_tier: str) -> list[dict]:
-    key = (destination.strip().lower(), budget_tier)
-    if key in _hotel_cache:
-        return _hotel_cache[key]
+def _resolve_hotels(destination: str, budget_tier: str, check_in: str, nights: int, travellers: int) -> list[dict]:
+    key = (destination.strip().lower(), budget_tier, check_in, nights, travellers)
+    if (cached := _hotel_cache.get(key)) is not None:
+        return cached
 
-    hotels = _llm_hotels(destination, budget_tier)
+    hotels = _llm_hotels(destination, budget_tier, check_in, nights, travellers)
     if budget_tier == "budget":
         hotels = sorted(hotels, key=lambda h: h["price_per_night_inr"])
     elif budget_tier == "premium":
@@ -68,17 +83,22 @@ def _resolve_hotels(destination: str, budget_tier: str) -> list[dict]:
 
 
 @tool(parse_docstring=True)
-def search_hotels(destination: str, budget_tier: str = "mid") -> list[dict]:
+def search_hotels(destination: str, budget_tier: str = "mid", check_in: str = "", nights: int = 1, travellers: int = 1) -> list[dict]:
     """Search hotels for a destination (LLM market estimate).
 
     Args:
         destination: Name of the destination, e.g. "Jaipur" or "Goa".
-        budget_tier: One of "budget", "mid", "premium" — used to sort results.
+        budget_tier: One of budget, mid, or premium.
+        check_in: Optional check-in date in ISO format.
+        nights: Number of nights for the estimate.
+        travellers: Number of travellers in the group.
 
     Returns:
         List of dicts with name, price_per_night_inr, rating, source.
     """
-    return _resolve_hotels(destination, budget_tier)
+    if not 1 <= nights <= 30 or not 1 <= travellers <= 80:
+        return []
+    return _resolve_hotels(destination, budget_tier, check_in, nights, travellers)
 
 
 @tool(parse_docstring=True)
@@ -100,10 +120,17 @@ def search_public_transport(origin: str, destination: str, mode: str, date: str 
         dict with available, duration_hours (door to door), cost_inr (per person, whole journey),
         operator, summary. available is False when no realistic service exists.
     """
-    mode = "rail" if (mode or "").lower() == "rail" else "air"
-    key = (origin.strip().lower(), destination.strip().lower(), mode)
-    if key in _transport_cache:
-        return _transport_cache[key]
+    mode = mode.casefold()
+    if mode not in {"rail", "air"}:
+        return {"available": False, "mode": mode, "reason": "Unsupported transport mode"}
+    if date:
+        try:
+            date = calendar_date.fromisoformat(date).isoformat()
+        except ValueError:
+            return {"available": False, "mode": mode, "reason": "Invalid travel date"}
+    key = (origin.strip().lower(), destination.strip().lower(), mode, date)
+    if (cached := _transport_cache.get(key)) is not None:
+        return cached
 
     kind = "flight" if mode == "air" else "train"
     terminal = "airport" if mode == "air" else "railway station"
@@ -119,30 +146,22 @@ def search_public_transport(origin: str, destination: str, mode: str, date: str 
         ),
     )
     try:
-        hours, price = float(data.get("duration_hours") or 0), float(data.get("price_inr") or 0)
-    except (TypeError, ValueError):
-        hours = price = 0.0
-    if not data:
-        return {"available": False, "mode": mode, "reason": "no model available to quote this"}
-    start, end = (str(data.get(k) or "").strip().lower() for k in ("origin_terminal", "destination_terminal"))
-    if start and start == end:  # both ends use one terminal: the "flight" is only a road transfer
-        return {"available": False, "mode": mode, "reason": f"both ends use the same {terminal} ({data.get('origin_terminal')}): travel by road"}
-    if not data.get("available") or hours <= 0 or price <= 0:
-        quote = {"available": False, "mode": mode, "reason": str(data.get("note") or "no realistic service")}
-    else:
-        operator = str(data.get("operator") or "").strip()
-        note = str(data.get("note") or "").strip()
-        quote = {
-            "available": True,
-            "mode": mode,
-            "duration_hours": round(hours, 2),
-            "cost_inr": round(price, 2),
-            "operator": operator,
-            "summary": f"{operator + ' ' if operator else ''}{kind} {origin}→{destination} · {hours:.1f}h · ₹{int(price):,}"
-            + (f" ({note})" if note else ""),
-            "source": _llm_source(),
-        }
-        _transport_cache[key] = quote  # only a real quote is remembered; "unavailable" is asked again next time
+        estimate = TransitEstimate.model_validate(data)
+    except ValidationError:
+        return {"available": False, "mode": mode, "reason": "No usable transport estimate"}
+    start, end = estimate.origin_terminal.strip().casefold(), estimate.destination_terminal.strip().casefold()
+    if start and start == end:
+        return {"available": False, "mode": mode, "reason": f"Both ends use the same {terminal}"}
+    if not estimate.available:
+        return {"available": False, "mode": mode, "reason": estimate.note or "No estimated service"}
+    operator, hours, price = estimate.operator.strip(), estimate.duration_hours, estimate.price_inr
+    quote = {
+        "available": True, "mode": mode, "duration_hours": round(hours, 2), "cost_inr": round(price, 2),
+        "operator": operator, "source": estimate_source(data),
+        "summary": f"{operator + ' ' if operator else ''}{kind} {origin} → {destination}"
+        + (f" ({estimate.note})" if estimate.note else ""),
+    }
+    _transport_cache[key] = quote
     return quote
 
 
@@ -160,7 +179,7 @@ def check_transport_disruptions(destination: str, start_date: str = "") -> dict:
     from tools.weather import trip_weather
 
     weather = trip_weather(destination, start_date, 1)
-    stormy = [r for r in weather["days"] if any(w in r["condition"].lower() for w in ("thunder", "violent", "heavy snow"))]
+    stormy = [r for r in weather["days"] if r.get("source") == "forecast" and any(w in r["condition"].lower() for w in ("thunder", "violent", "heavy snow"))]
     if stormy:
         return {"disrupted": True, "reason": f"{stormy[0]['condition']} expected at {destination}", "source": weather["source"]}
     return {"disrupted": False, "reason": "", "source": weather["source"]}

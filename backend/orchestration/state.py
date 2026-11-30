@@ -48,6 +48,7 @@ class TripState(TypedDict, total=False):
     # --- Validation (Critic & Replanner) -------------------------------
     validation_report: Optional[ValidationReport]
     replan_directives: list[ReplanDirective]
+    replan_attempts: list[str]
     iteration_count: int
     conflicts: list[AgentConflict]
 
@@ -87,6 +88,7 @@ def initial_state(raw_input: str) -> TripState:
         final_itinerary=None,
         validation_report=None,
         replan_directives=[],
+        replan_attempts=[],
         iteration_count=0,
         conflicts=[],
         disruptions=[],

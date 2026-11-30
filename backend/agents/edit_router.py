@@ -18,13 +18,15 @@ Tools: `get_plan_day`, `find_in_plan`, `list_alternative_cities`, `geocode_locat
 from __future__ import annotations
 
 import json
+import math
 from datetime import date
 
 from langchain_core.tools import tool
 
-from algorithms.planning import PACE_CAPS
+from algorithms.planning import PACE_CAPS, activity_is_excluded
 from llm import agent_trace, get_llm, llm_decide
-from models.schemas import Disruption, DisruptionType, EditDirective, EditLocks, TripSpec
+from models.errors import PlanningError
+from models.schemas import Disruption, DisruptionType, EditDirective, EditLocks, TripConstraints, TripSpec
 from orchestration.state import TripState
 from tools.mapbox_api import geocode_location
 
@@ -187,48 +189,65 @@ def _make_tools(state: TripState) -> list:
 
 def _num(value):
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        n = float(value)
+        return n if math.isfinite(n) else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _directive_from_json(data: dict) -> EditDirective | None:
-    if data.get("intent") not in {"modify", "answer"}:
+    if data.get("intent") not in ("modify", "answer"):
         return None
     raw = data.get("lock_updates") or {}
+    if not isinstance(raw, dict):
+        return None
+
+    def mapping(value):
+        return value if isinstance(value, dict) else {}
+
+    def rows(value):
+        return value if isinstance(value, list) else []
+
+    def strings(value):
+        return [v.strip()[:160] for v in rows(value)[:30] if isinstance(v, str) and v.strip()]
+
+    if any(key in raw and raw[key] is not None and not isinstance(raw[key], list)
+           for key in ("free_days", "light_days", "excluded_activities")):
+        return None
+    start = _num(raw.get("day_start_hour"))
     locks = EditLocks(
-        preferred_mode=raw.get("preferred_mode") if raw.get("preferred_mode") in {"road", "rail", "air"} else None,
-        hotel_prefs={str(k).lower(): str(v) for k, v in (raw.get("hotel_prefs") or {}).items() if v},
-        excluded_activities=[str(x) for x in raw.get("excluded_activities") or [] if x],
-        pinned_activities={str(k): int(_num(v)) for k, v in (raw.get("pinned_activities") or {}).items() if _num(v) is not None},
-        free_days=[int(_num(x)) for x in raw.get("free_days") or [] if _num(x) is not None],
-        light_days=[int(_num(x)) for x in raw.get("light_days") or [] if _num(x) is not None],
-        pace=raw.get("pace") if raw.get("pace") in PACE_CAPS else None,
-        day_start_hour=_num(raw.get("day_start_hour")),
+        preferred_mode=raw.get("preferred_mode") if raw.get("preferred_mode") in ("road", "rail", "air") else None,
+        hotel_prefs={key.lower(): value for key, value in mapping(raw.get("hotel_prefs")).items() if isinstance(value, str) and value},
+        excluded_activities=strings(raw.get("excluded_activities")),
+        pinned_activities={key: int(n) for key, value in mapping(raw.get("pinned_activities")).items() if (n := _num(value)) is not None},
+        free_days=[int(n) for value in rows(raw.get("free_days")) if (n := _num(value)) is not None],
+        light_days=[int(n) for value in rows(raw.get("light_days")) if (n := _num(value)) is not None],
+        pace=raw.get("pace") if isinstance(raw.get("pace"), str) and raw["pace"] in PACE_CAPS else None,
+        day_start_hour=start if start is not None and 6 <= start <= 20 else None,
     )
     disruptions = []
-    for row in data.get("disruptions") or []:
+    for row in rows(data.get("disruptions"))[:10]:
+        if not isinstance(row, dict):
+            continue
         try:
-            disruptions.append(
-                Disruption(
-                    type=DisruptionType(str(row.get("type"))),
-                    target=str(row.get("target") or "trip"),
-                    description=str(row.get("description") or "Reported by traveller"),
-                    new_budget_inr=_num(row.get("new_budget_inr")),
-                )
-            )
+            day = _num(row.get("day"))
+            disruptions.append(Disruption(
+                type=DisruptionType(row.get("type")), target=str(row.get("target") or "trip")[:160],
+                description=str(row.get("description") or "Reported by traveller")[:500],
+                day=int(day) if day is not None else None, new_budget_inr=_num(row.get("new_budget_inr")),
+            ))
         except (ValueError, TypeError):
             continue
     return EditDirective(
         intent=data["intent"],
-        summary=str(data.get("summary") or "")[:200],
-        reply=str(data["reply"]) if data.get("reply") else None,
-        spec_patch=dict(data.get("spec_patch") or {}),
-        add_cities=[str(x) for x in data.get("add_cities") or [] if x],
-        remove_cities=[str(x) for x in data.get("remove_cities") or [] if x],
-        lock_updates=locks,
+        summary=data["summary"][:200] if isinstance(data.get("summary"), str) else "",
+        reply=data["reply"][:1500] if isinstance(data.get("reply"), str) else None,
+        spec_patch=mapping(data.get("spec_patch")),
+        add_cities=strings(data.get("add_cities")),
+        remove_cities=strings(data.get("remove_cities")),
         disruptions=disruptions,
-        entry=str(data.get("route_to") or ""),
+        lock_updates=locks,
+        entry=data["route_to"] if isinstance(data.get("route_to"), str) else "",
     )
 
 
@@ -247,17 +266,44 @@ def _sanitize(d: EditDirective, state: TripState) -> tuple[EditDirective, list[s
         return list(dict.fromkeys(out))
 
     d.remove_cities = real(d.remove_cities, selected)
-    d.add_cities = [c.strip() for c in dict.fromkeys(d.add_cities) if c.strip() and c.strip().lower() not in {s.lower() for s in selected}]
+    candidates = [place.name for place in state.get("candidate_destinations", [])]
+    additions = []
+    for city in dict.fromkeys(d.add_cities):
+        if _match(city, selected):
+            continue
+        match = _match(city, candidates)
+        if match:
+            additions.append(match)
+            continue
+        geo = geocode_location.invoke({"place_name": f"{city}, {spec.destination_region}"})
+        if geo.get("lat") is not None:
+            additions.append(city)
+        else:
+            missing.append(city)
+    d.add_cities = list(dict.fromkeys(additions))
     lu.excluded_activities = real(lu.excluded_activities, activities)
 
-    horizon = max(spec.duration_days, int(_num(d.spec_patch.get("duration_days")) or 0))
-    lu.pinned_activities = {a: day for n, day in lu.pinned_activities.items() if (a := _match(n, activities)) and 1 <= day <= horizon}
+    requested_days = _num(d.spec_patch.get("duration_days"))
+    horizon = int(requested_days) if requested_days is not None and 1 <= requested_days <= 30 else spec.duration_days
+    pins = {}
+    for name, day in lu.pinned_activities.items():
+        match = _match(name, activities)
+        if not match or not 1 <= day <= horizon:
+            missing.append(f"{name} on day {day}")
+        else:
+            pins[match] = day
+    lu.pinned_activities = pins
     lu.free_days = sorted({x for x in lu.free_days if 1 <= x <= horizon})
     lu.light_days = sorted({x for x in lu.light_days if 1 <= x <= horizon})
 
     prefs = {}
     for key, value in lu.hotel_prefs.items():
         city = "*" if key in {"*", "all", "everywhere"} else _match(key, selected)
+        if city and value not in {"cheapest", "best"}:
+            known = [hotel.name for hotel in state.get("accommodation_options", []) if city == "*" or hotel.destination == city]
+            if city == "*" or not _match(value, known):
+                missing.append(value)
+                continue
         if city:
             prefs[city.lower()] = value
         else:
@@ -266,9 +312,13 @@ def _sanitize(d: EditDirective, state: TripState) -> tuple[EditDirective, list[s
 
     kept = []
     for x in d.disruptions:
-        city = _match(x.target, selected)
-        if x.type == DisruptionType.BUDGET_CUT or city:
-            kept.append(x.model_copy(update={"target": city or x.target}))
+        target = _match(x.target, selected)
+        if target is None and x.type == DisruptionType.CLOSURE:
+            target = _match(x.target, activities)
+        if x.type == DisruptionType.BUDGET_CUT and x.new_budget_inr and x.new_budget_inr < spec.budget_inr:
+            kept.append(x)
+        elif target and (x.day is None or 1 <= x.day <= horizon):
+            kept.append(x.model_copy(update={"target": target}))
         else:
             missing.append(x.target)
     d.disruptions = kept
@@ -276,9 +326,9 @@ def _sanitize(d: EditDirective, state: TripState) -> tuple[EditDirective, list[s
     patch, clean = d.spec_patch, {}
     if (n := _num(patch.get("duration_days"))) and 1 <= int(n) <= 30:
         clean["duration_days"] = int(n)
-    if (n := _num(patch.get("budget_inr"))) and n > 0:
+    if (n := _num(patch.get("budget_inr"))) and 0 < n <= 100_000_000:
         clean["budget_inr"] = float(n)
-    if (n := _num(patch.get("travellers"))) and int(n) >= 1:
+    if (n := _num(patch.get("travellers"))) and 1 <= n <= 80:
         clean["travellers"] = int(n)
     try:
         if patch.get("start_date") and date.fromisoformat(str(patch["start_date"])) >= date.today():
@@ -286,11 +336,13 @@ def _sanitize(d: EditDirective, state: TripState) -> tuple[EditDirective, list[s
     except ValueError:
         pass
     for key in ("origin_city", "destination_region"):
-        if patch.get(key):
-            clean[key] = str(patch[key]).strip()
-    if patch.get("pace") in PACE_CAPS:
+        if isinstance(patch.get(key), str) and patch[key].strip():
+            clean[key] = patch[key].strip()[:160]
+    if isinstance(patch.get("pace"), str) and patch["pace"] in PACE_CAPS:
         lu.pace = lu.pace or patch["pace"]
-    weights = {k: round(min(1.0, max(0.0, float(v))), 2) for k, v in (patch.get("preferences") or {}).items() if k in spec.preferences.as_dict() and _num(v) is not None}
+    preferences = patch.get("preferences")
+    weights = {key: round(min(1.0, max(0.0, number)), 2) for key, value in preferences.items()
+               if key in spec.preferences.as_dict() and (number := _num(value)) is not None} if isinstance(preferences, dict) else {}
     if weights:
         clean["preferences"] = weights
     d.spec_patch = clean
@@ -307,7 +359,11 @@ def _merge_locks(old: EditLocks, new: EditLocks) -> EditLocks:
     merged.free_days = sorted({*merged.free_days, *new.free_days})
     merged.light_days = sorted({*merged.light_days, *new.light_days})
     merged.hotel_prefs = {**merged.hotel_prefs, **new.hotel_prefs}
-    merged.pinned_activities = {**merged.pinned_activities, **new.pinned_activities}
+    removed = {name.casefold() for name in new.excluded_activities}
+    merged.pinned_activities = {
+        **{name: day for name, day in merged.pinned_activities.items() if name.casefold() not in removed},
+        **new.pinned_activities,
+    }
     return merged
 
 
@@ -319,10 +375,19 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
     selected = _selected_names(state)
     levels: list[int] = []
     patch, lu = d.spec_patch, d.lock_updates
+    if d.unpin_activity:
+        locks.pinned_activities.pop(d.unpin_activity, None)
+        levels.append(3)
 
     if "destination_region" in patch:
-        spec.destination_region = patch["destination_region"]
-        locks.pinned_cities, locks.excluded_cities, locks.hotel_prefs = [], [], {}
+        new_region = patch["destination_region"]
+        if spec.constraints.fixed_base and spec.destination_region.casefold() != new_region.casefold():
+            spec.constraints.fixed_base = None
+            spec.constraints.max_destinations = TripConstraints().max_destinations
+        spec.destination_region = new_region
+        locks = _merge_locks(EditLocks(
+            preferred_mode=locks.preferred_mode, pace=locks.pace, day_start_hour=locks.day_start_hour,
+        ), lu)
         levels.append(0)
     if "origin_city" in patch and patch["origin_city"] != spec.origin_city:
         spec.origin_city = patch["origin_city"]
@@ -334,18 +399,23 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
         levels.append(0)
     # A longer trip needs more sights to fill it (and may take another city), a shorter one fewer, so the
     # length goes all the way back to Destination. Budget and group size do not change what there is to see.
-    for field, level in (("duration_days", 0), ("budget_inr", 2), ("travellers", 1), ("start_date", 1)):
+    for field, level in (("duration_days", 0), ("budget_inr", 2), ("travellers", 1), ("start_date", 0)):
         if field in patch and patch[field] != getattr(spec, field):
             setattr(spec, field, patch[field])
+            if field == "start_date" and not locks.pinned_cities and "destination_region" not in patch:
+                locks.pinned_cities = list(selected)
             levels.append(level)
     spec.needs_clarification = [n for n in spec.needs_clarification if not any(n.startswith(k) and f in patch for k, f in (("duration", "duration_days"), ("budget", "budget_inr"), ("travellers", "travellers"), ("start_date", "start_date")))]
 
     if d.add_cities or d.remove_cities:
         pinned = [c for c in (locks.pinned_cities or selected) if c not in d.remove_cities]
         pinned += [c for c in d.add_cities if c.lower() not in {p.lower() for p in pinned}]
+        if len(pinned) > min(spec.duration_days, 5):
+            raise PlanningError("There are more requested stops than this trip can cover. Remove a stop or add a day first.", "too_many_stops")
         locks.pinned_cities = pinned
         locks.excluded_cities = [c for c in dict.fromkeys([*locks.excluded_cities, *d.remove_cities]) if c.lower() not in {a.lower() for a in d.add_cities}]
-        spec.constraints = spec.constraints.model_copy(update={"max_destinations": max(spec.constraints.max_destinations, len(pinned))})
+        spec.constraints.fixed_base = None
+        spec.constraints.max_destinations = max(spec.constraints.max_destinations, len(pinned))
         levels.append(0)
 
     if lu.preferred_mode:
@@ -357,40 +427,84 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
     if "pace" in patch:
         spec.constraints = spec.constraints.model_copy(update={"pace": patch["pace"]})
 
-    disruptions = list(state.get("disruptions", [])) + d.disruptions
-    if d.disruptions:
-        levels.append(4)
+    locks.free_days = [day for day in locks.free_days if day <= spec.duration_days]
+    locks.light_days = [day for day in locks.light_days if day <= spec.duration_days and day not in locks.free_days]
+    locks.pinned_activities = {name: day for name, day in locks.pinned_activities.items() if day <= spec.duration_days}
+    if "destination_region" in patch:
+        spec.raw_input = spec.destination_region
+
+    disruptions = [] if "destination_region" in patch else list(state.get("disruptions", []))
+    for disruption in d.disruptions:
+        if disruption.type == DisruptionType.BUDGET_CUT:
+            spec.budget_inr = min(spec.budget_inr, disruption.new_budget_inr)
+            spec.needs_clarification = [item for item in spec.needs_clarification if item != "budget"]
+            levels.append(2)
+        else:
+            disruptions.append(disruption)
+            levels.append(4)
     return spec, locks, disruptions, (min(levels) if levels else -1)
 
 
+def stop_edit(state: TripState, day: int, activity_id: str, replace_id: str | None, unpin: bool = False) -> EditDirective:
+    itinerary = state.get("final_itinerary")
+    selected_day = next((d for d in itinerary.days if d.day_number == day), None) if itinerary else None
+    if selected_day is None or selected_day.kind != "sightseeing":
+        raise PlanningError("Choose a sightseeing day for this stop.", "stop_day_unavailable")
+    current = {item.activity_id: item for item in selected_day.items if item.kind == "activity"}
+    locks = state.get("edit_locks") or EditLocks()
+    if replace_id:
+        previous = current.get(replace_id)
+        scheduled_ids = {item.activity_id for d in itinerary.days for item in d.items if item.kind == "activity"}
+        activity = next((item for item in state.get("candidate_activities", {}).get(selected_day.destination, [])
+                         if item.id == activity_id and not item.is_closed and not activity_is_excluded(item.name, locks)
+                         and item.id not in (state.get("excluded_activity_ids") or [])), None)
+        if previous is None or activity is None or activity_id in scheduled_ids:
+            raise PlanningError("That swap is unavailable in the current itinerary.", "stop_unavailable")
+        name = activity.name
+        summary = f"Replaced {previous.activity_name} with {name} on day {day}."
+        unpin_name = previous.activity_name
+    else:
+        if activity_id not in current:
+            raise PlanningError("That stop is unavailable on this day.", "stop_unavailable")
+        name = current[activity_id].activity_name
+        summary = f"Unpinned {name} on day {day}." if unpin else f"Marked {name} as a must-visit on day {day}."
+        unpin_name = name if unpin else None
+    keep = {item.activity_name: existing_day.day_number for existing_day in itinerary.days
+            for item in existing_day.items if item.kind == "activity" and item.activity_id != replace_id}
+    return EditDirective(intent="modify", entry="itinerary_architect", summary=summary,
+                         lock_updates=EditLocks(pinned_activities={} if unpin else {name: day}),
+                         unpin_activity=unpin_name, swap_out_id=replace_id, keep_activities=keep)
+
+
 def edit_router_node(state: TripState) -> dict:
-    message = (state.get("edit_request") or "").strip()[:1000]
-    if not message or state.get("trip_spec") is None:
+    message = (state.get("edit_request") or "").strip()[:2000]
+    prepared = state.get("edit_directive") if not message else None
+    if (not message and prepared is None) or state.get("trip_spec") is None:
         return {"edit_request": None, "assistant_reply": "There's no plan yet to edit — describe a trip first."}
 
     def answer(directive: EditDirective, note: str) -> dict:
         directive.intent, directive.entry = "answer", "answer"
         return {"edit_request": None, "edit_directive": directive, "assistant_reply": directive.reply, "agent_messages": [f"Edit Router: {note}"]}
 
-    llm = get_llm()
+    llm = get_llm() if prepared is None else None
     decision = (
         llm_decide(llm, tools=_make_tools(state), system=SYSTEM_PROMPT + date.today().isoformat() + ".",
                    user=f"CONTEXT: {json.dumps(_context(state), default=str, separators=(',', ':'))}\n\nUSER MESSAGE: {message}", max_rounds=5)
         if llm
         else {}
     )
-    directive = _directive_from_json(decision) if decision else None
+    directive = prepared or (_directive_from_json(decision) if decision else None)
     if directive is None:
         return answer(
             EditDirective(reply="I couldn't reach the language model to understand that change, so your plan is unchanged. Please try again in a moment."),
             "language model unavailable — plan unchanged.",
         )
 
-    directive, missing = _sanitize(directive, state)
     if directive.intent == "answer":
         directive.reply = directive.reply or "Tell me what you'd like to change."
         return answer(directive, "answered without changing the plan.")
 
+    directive, missing = _sanitize(directive, state) if prepared is None else (directive, [])
     spec, locks, disruptions, floor = _apply(directive, state)
     if floor < 0:
         found = f" I couldn't find {', '.join(missing)} in your plan." if missing else ""
@@ -408,9 +522,10 @@ def edit_router_node(state: TripState) -> dict:
         "disruptions": disruptions,
         "iteration_count": 0,
         "replan_directives": [],
+        "replan_attempts": [],
         "final_itinerary": None,
         "edit_request": None,
-        "assistant_reply": None,
+        "assistant_reply": f"Couldn’t apply these parts of the request: {', '.join(missing)}." if missing else None,
         "agent_meta": agent_trace(decision, note=f"re-running from {entry.replace('_', ' ')}"),
         "agent_messages": [f"Edit Router: {directive.summary}{found} → re-running from {entry.replace('_', ' ')}."],
     }

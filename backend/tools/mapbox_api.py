@@ -1,12 +1,17 @@
 """Places and travel times. Mapbox first; OpenStreetMap (Nominatim for places, OSRM for roads) if Mapbox has no answer."""
 from __future__ import annotations
 
+import logging
 import math
+import threading
+import time
+from urllib.parse import quote
 
 import httpx
 from langchain_core.tools import tool
 
 from config import MAPBOX_API_KEY
+from tools.cache import ExpiringCache
 from tools.cost_calculator import ROAD_VEHICLES
 
 MAPBOX_GEOCODE_URL = "https://api.mapbox.com/geocoding/v5/mapbox.places/{query}.json"
@@ -14,8 +19,12 @@ MAPBOX_DIRECTIONS_URL = "https://api.mapbox.com/directions/v5/mapbox/driving/{co
 NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
 OSRM_URL = "https://router.project-osrm.org/route/v1/driving/{coords}"
 
-_geocode_cache: dict[str, dict] = {}
-_directions_cache: dict[tuple[str, str], dict] = {}
+_geocode_cache = ExpiringCache(7 * 86400)
+_directions_cache = ExpiringCache(12 * 3600)
+_nominatim_lock = threading.Lock()
+_next_geocode = 0.0
+_logger = logging.getLogger(__name__)
+_client = httpx.Client()
 
 _OWN_CAR_PER_KM = ROAD_VEHICLES["own_car"]["per_km"]
 _OSRM_REAL_ROADS = 1.4  # OSRM assumes free-flowing roads; on Indian roads a drive takes about 1.4x as long
@@ -23,8 +32,14 @@ _OSRM_REAL_ROADS = 1.4  # OSRM assumes free-flowing roads; on Indian roads a dri
 
 def _nominatim(place_name: str) -> dict | None:
     """OpenStreetMap's free geocoder: the fallback when Mapbox has no answer."""
+    global _next_geocode
+    with _nominatim_lock:
+        interval = _next_geocode - time.monotonic()
+        if interval > 0:
+            time.sleep(interval)
+        _next_geocode = time.monotonic() + 1.05
     try:
-        resp = httpx.get(
+        resp = _client.get(
             NOMINATIM_URL,
             params={"q": place_name, "format": "json", "limit": 1},
             headers={"User-Agent": "Odyssey-Travel-Planner/1.0"},
@@ -34,15 +49,15 @@ def _nominatim(place_name: str) -> dict | None:
         hit = (resp.json() or [None])[0]
         if hit:
             return {"name": place_name.split(",")[0].strip(), "lat": float(hit["lat"]), "lng": float(hit["lon"]), "source": "osm"}
-    except Exception:  # noqa: BLE001
-        pass
+    except (httpx.HTTPError, ValueError, KeyError, TypeError) as exc:
+        _logger.debug("Geocoding request failed with %s", type(exc).__name__)
     return None
 
 
 def _osrm(o: dict, d: dict) -> dict | None:
     """OpenStreetMap road distance and time between two points (free, no key)."""
     try:
-        resp = httpx.get(
+        resp = _client.get(
             OSRM_URL.format(coords=f"{o['lng']},{o['lat']};{d['lng']},{d['lat']}"),
             params={"overview": "false"},
             timeout=8.0,
@@ -57,7 +72,8 @@ def _osrm(o: dict, d: dict) -> dict | None:
             "mode": "road",
             "source": "osrm",
         }
-    except Exception:  # noqa: BLE001
+    except (httpx.HTTPError, ValueError, LookupError, TypeError) as exc:
+        _logger.debug("OSRM request failed with %s", type(exc).__name__)
         return None
 
 
@@ -67,7 +83,7 @@ def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
     dphi = math.radians(lat2 - lat1)
     dlmb = math.radians(lng2 - lng1)
     a = math.sin(dphi / 2) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(dlmb / 2) ** 2
-    return 2 * r * math.asin(math.sqrt(a))
+    return 2 * r * math.asin(math.sqrt(max(0.0, min(1.0, a))))
 
 
 @tool(parse_docstring=True)
@@ -81,13 +97,15 @@ def geocode_location(place_name: str) -> dict:
         dict with keys: name, lat, lng, source ("mapbox" or "osm"). lat and lng are None when the place cannot be found.
     """
     cache_key = place_name.strip().lower()
-    if cache_key in _geocode_cache:
-        return _geocode_cache[cache_key]
+    if not cache_key or len(cache_key) > 260:
+        return {"name": "", "lat": None, "lng": None, "source": "not_found"}
+    if (cached := _geocode_cache.get(cache_key)) is not None:
+        return cached
     found = None
     if MAPBOX_API_KEY:
         try:
-            resp = httpx.get(
-                MAPBOX_GEOCODE_URL.format(query=place_name),
+            resp = _client.get(
+                MAPBOX_GEOCODE_URL.format(query=quote(place_name, safe="")),
                 params={"access_token": MAPBOX_API_KEY, "limit": 1},
                 timeout=5.0,
             )
@@ -96,8 +114,8 @@ def geocode_location(place_name: str) -> dict:
             if features:
                 lng, lat = features[0]["center"]
                 found = {"name": features[0].get("text", place_name), "lat": lat, "lng": lng, "source": "mapbox"}
-        except Exception:  # noqa: BLE001
-            pass
+        except (httpx.HTTPError, ValueError, TypeError, LookupError) as exc:
+            _logger.debug("Mapbox geocoding failed with %s", type(exc).__name__)
     found = found or _nominatim(place_name)  # the one fallback
     if not found:
         return {"name": place_name, "lat": None, "lng": None, "source": "not_found"}
@@ -106,56 +124,58 @@ def geocode_location(place_name: str) -> dict:
 
 
 @tool(parse_docstring=True)
-def get_directions(origin: str, destination: str) -> dict:
-    """Get road travel time, distance and cost between two named places.
+def get_directions(origin: str, destination: str, origin_coordinates: dict | None = None, destination_coordinates: dict | None = None) -> dict:
+    """Estimate distance and driving time between two stops.
 
     Args:
-        origin: Name of the origin destination (e.g. "Kochi").
-        destination: Name of the destination (e.g. "Munnar").
+        origin: Name of the origin.
+        destination: Name of the destination.
+        origin_coordinates: Optional latitude and longitude of the origin.
+        destination_coordinates: Optional latitude and longitude of the destination.
 
     Returns:
-        dict with keys: distance_km, duration_hours, cost_inr, mode, source ("mapbox", "osrm" or "unavailable").
+        Estimated distance, duration, cost, and source, or unavailable.
     """
-    cache_key = (origin.strip().lower(), destination.strip().lower())
-    if cache_key in _directions_cache:
-        return _directions_cache[cache_key]
+    from models.schemas import Coordinates
+
+    unavailable = {"distance_km": 0.0, "duration_hours": 0.0, "cost_inr": 0.0, "mode": "road", "source": "unavailable"}
+    o = origin_coordinates or geocode_location.invoke({"place_name": origin})
+    d = destination_coordinates or geocode_location.invoke({"place_name": destination})
+    try:
+        start, end = Coordinates.model_validate(o), Coordinates.model_validate(d)
+    except ValueError:
+        return unavailable
+    key = (start.lat, start.lng, end.lat, end.lng)
+    if (cached := _directions_cache.get(key)) is not None:
+        return cached
+    if start == end:
+        return {**unavailable, "source": "same_location"}
+
+    found = None
     if MAPBOX_API_KEY:
         try:
-            o = geocode_location.invoke({"place_name": origin})
-            d = geocode_location.invoke({"place_name": destination})
-            if o["lat"] is None or d["lat"] is None:
-                raise ValueError("place not found")
-            coords = f"{o['lng']},{o['lat']};{d['lng']},{d['lat']}"
-            resp = httpx.get(
+            coords = f"{start.lng},{start.lat};{end.lng},{end.lat}"
+            resp = _client.get(
                 MAPBOX_DIRECTIONS_URL.format(coords=coords),
                 params={"access_token": MAPBOX_API_KEY, "overview": "false"},
                 timeout=5.0,
             )
             resp.raise_for_status()
-            data = resp.json()
-            if data.get("routes"):
-                route = data["routes"][0]
-                distance_km = route["distance"] / 1000.0
-                duration_hours = route["duration"] / 3600.0
+            routes = resp.json().get("routes") or []
+            if routes:
+                road = routes[0]
+                km = road["distance"] / 1000.0
                 found = {
-                    "distance_km": round(distance_km, 1),
-                    "duration_hours": round(duration_hours, 2),
-                    "cost_inr": round(distance_km * _OWN_CAR_PER_KM, 0),  # one own car; Mobility prices the actual vehicle
-                    "mode": "road",
-                    "source": "mapbox",
+                    "distance_km": round(km, 1), "duration_hours": round(road["duration"] / 3600.0, 2),
+                    "cost_inr": round(km * _OWN_CAR_PER_KM, 0), "mode": "road", "source": "mapbox",
                 }
-                _directions_cache[cache_key] = found
-                return found
-        except Exception:
-            pass
-
-    o = geocode_location.invoke({"place_name": origin})
-    d = geocode_location.invoke({"place_name": destination})
-    found = _osrm(o, d) if o["lat"] is not None and d["lat"] is not None else None
+        except (httpx.HTTPError, ValueError, TypeError, LookupError) as exc:
+            _logger.debug("Mapbox directions failed with %s", type(exc).__name__)
+    if found is None:
+        found = _osrm(start.model_dump(), end.model_dump())
     if found:
-        _directions_cache[cache_key] = found
-        return found
-    return {"distance_km": 0.0, "duration_hours": 0.0, "cost_inr": 0.0, "mode": "road", "source": "unavailable"}
+        _directions_cache[key] = found
+    return found or unavailable
 
 
 def _haversine_matrix(points: list[dict]) -> list[list[int]]:

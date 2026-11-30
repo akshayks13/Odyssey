@@ -1,6 +1,7 @@
 """LLM factory and ReAct helper (each Gemini key in turn, then Groq)."""
 from __future__ import annotations
 
+import contextvars
 import functools
 import json
 import logging
@@ -26,8 +27,45 @@ MODEL_UNAVAILABLE = (
 _cooldown_until: dict[str, float] = {}
 _last_error: dict[str, str] = {}
 _answered: set[str] = set()
-_last_used: dict[str, str] = {}
 _lock = threading.Lock()
+_provider_slots = threading.BoundedSemaphore(4)
+
+
+class ModelBudget:
+    def __init__(self, timeout: float, calls: int = 48):
+        self.deadline = time.monotonic() + timeout
+        self.remaining = calls
+
+    def cancel(self) -> None:
+        with _lock:
+            self.remaining = 0
+
+    def take_call(self) -> None:
+        with _lock:
+            if time.monotonic() >= self.deadline or self.remaining <= 0:
+                raise ModelBudgetExhausted
+            self.remaining -= 1
+
+
+class ModelBudgetExhausted(Exception):
+    pass
+
+
+model_budget: contextvars.ContextVar[ModelBudget | None] = contextvars.ContextVar("model_budget", default=None)
+
+
+def _provider_call(fn, *args, **kwargs):
+    budget = model_budget.get()
+    with _provider_slots:
+        if budget:
+            budget.take_call()
+        return fn(*args, **kwargs)
+
+
+def estimate_source(decision: dict) -> str:
+    provider = decision.get("_provider")
+    return provider.split(":", 1)[0] if isinstance(provider, str) else "model"
+
 
 
 def agent_trace(decision: dict | None = None, *, algorithms: list[str] | None = None, note: str = "") -> dict:
@@ -39,7 +77,7 @@ def agent_trace(decision: dict | None = None, *, algorithms: list[str] | None = 
     """
     return {
         "tools": list((decision or {}).get("_tool_calls") or []),
-        "engine": (_last_used.get("name") if decision else None),
+        "engine": (decision or {}).get("_provider"),
         "algorithms": list(algorithms or []),
         "note": note,
     }
@@ -85,7 +123,7 @@ def _groq_llm():
     try:
         from langchain_groq import ChatGroq
 
-        return ChatGroq(model=GROQ_MODEL, api_key=GROQ_API_KEY, temperature=0.2, max_retries=0, timeout=60)
+        return ChatGroq(model=GROQ_MODEL, api_key=GROQ_API_KEY, temperature=0.2, max_retries=0, timeout=20)
     except Exception:
         return None
 
@@ -99,7 +137,7 @@ class _Gemini:
         from google.genai import types
 
         # A request that never answers must not freeze the plan: give up after a minute and try the next key.
-        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=60_000))
+        self.client = genai.Client(api_key=api_key, http_options=types.HttpOptions(timeout=20_000))
         self.model = model
 
 
@@ -149,16 +187,16 @@ def providers_status() -> dict:
             {
                 "provider": name,
                 "model": GROQ_MODEL if name == "groq" else GEMINI_MODEL,
-                "state": "cooling_down" if left > 0 else ("answered" if name in _answered else "untried"),
+                "state": "cooling_down" if left > 0 else ("error" if name in _last_error else "answered" if name in _answered else "untried"),
                 "retry_in_seconds": round(left) if left > 0 else None,
                 "last_error": _last_error.get(name),
             }
         )
-    ready = [r["provider"] for r in rows if r["state"] != "cooling_down"]
+    ready = [r["provider"] for r in rows if r["state"] in {"answered", "untried"}]
     if not rows:
         state = "no_key_configured"
     elif not ready:
-        state = "all_rate_limited"
+        state = "all_rate_limited" if all(r["state"] == "cooling_down" for r in rows) else "unavailable"
     elif any(r["state"] == "answered" for r in rows):
         state = "ok"
     else:
@@ -203,9 +241,17 @@ def _run_tool(by_name: dict, name: str, args: dict) -> Any:
     if tool is None:
         return {"error": f"unknown tool {name}"}
     try:
+        from langgraph.config import get_config, get_stream_writer
+
+        try:
+            agent = get_config()["metadata"]["langgraph_node"]
+            get_stream_writer()({"type": "tool_result", "tool": name, "agent": agent})
+        except (RuntimeError, LookupError, ValueError):
+            pass
         return tool.invoke(args)
     except Exception as exc:  # noqa: BLE001
-        return {"error": str(exc)}
+        logger.debug("Tool %s failed with %s", name, type(exc).__name__)
+        return {"error": "This lookup could not complete."}
 
 
 def _react_loop(llm, tools: list, system: str, user: str, max_rounds: int, json_mode: bool = True) -> dict:
@@ -220,7 +266,7 @@ def _react_loop(llm, tools: list, system: str, user: str, max_rounds: int, json_
 
     for round_ in range(max_rounds):
         model = with_tools if (tools and round_ < max_rounds - 1) or not tools else final
-        ai: AIMessage = model.invoke(messages)
+        ai: AIMessage = _provider_call(model.invoke, messages)
         messages.append(ai)
         tool_calls = getattr(ai, "tool_calls", None) or []
         if not tool_calls:
@@ -230,7 +276,7 @@ def _react_loop(llm, tools: list, system: str, user: str, max_rounds: int, json_
                 return {}
             decision["_tool_calls"] = called
             return decision
-        for call in tool_calls:
+        for call in tool_calls[:4]:
             name = call.get("name") if isinstance(call, dict) else getattr(call, "name", "")
             args = call.get("args") if isinstance(call, dict) else getattr(call, "args", {}) or {}
             call_id = call.get("id") if isinstance(call, dict) else getattr(call, "id", name)
@@ -263,14 +309,15 @@ def _gemini_loop(gem: "_Gemini", tools: list, system: str, user: str, max_rounds
             temperature=0.2,
             tools=[types.Tool(function_declarations=declarations)] if with_tools and declarations else None,
             automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-            response_mime_type=None if with_tools and declarations else "application/json",
+            response_mime_type="application/json" if json_mode and not (with_tools and declarations) else None,
         )
 
     contents = [types.Content(role="user", parts=[types.Part(text=user)])]
     called: list[str] = []
     for round_ in range(max_rounds):
-        resp = gem.client.models.generate_content(
-            model=gem.model, contents=contents, config=config(bool(tools) and round_ < max_rounds - 1)
+        resp = _provider_call(
+            gem.client.models.generate_content,
+            model=gem.model, contents=contents, config=config(bool(tools) and round_ < max_rounds - 1),
         )
         turn = resp.candidates[0].content if resp.candidates else None
         if turn is None:
@@ -284,7 +331,7 @@ def _gemini_loop(gem: "_Gemini", tools: list, system: str, user: str, max_rounds
             return decision
         contents.append(turn)
         replies = []
-        for call in calls:
+        for call in calls[:4]:
             result = _run_tool(by_name, call.name, dict(call.args or {}))
             called.append(call.name)
             payload = result if isinstance(result, dict) else {"result": result}
@@ -312,53 +359,47 @@ def llm_decide(llm, tools: list, system: str, user: str, max_rounds: int = 3) ->
     if LLM_DISABLED or llm is None or not _providers():
         return {}
 
-    for attempt in range(3):
+    for attempt in range(2):
         for name, model in _providers():
-            if _cooldown_left(name) > 0.0:
+            if _cooldown_left(name) > 0:
                 continue
             runner = _RUNNERS.get(name.split("-")[0])
-            if runner is None:  # a misconfigured provider name: skip it, don't mistake this for an LLM failure
-                logger.warning("no runner for provider %r", name)
+            if runner is None:
                 continue
             try:
                 decision = runner(model, tools, system, user, max_rounds)
-            except Exception as exc:  # noqa: BLE001
+            except ModelBudgetExhausted:
+                return {}
+            except Exception as exc:
                 if _quota_error(exc):
                     _cool_down(name, exc)
                     continue
-                if not tools:
-                    if "json" in str(exc).lower():  # strict JSON mode rejected the reply: ask again in plain mode
-                        try:
-                            decision = runner(model, [], system, user, 1, json_mode=False)
-                            if decision:
-                                return decision
-                        except Exception:  # noqa: BLE001
-                            pass
+                decision = {}
+                if "json" in str(exc).lower() or (tools and "tool" in str(exc).lower()):
+                    try:
+                        decision = runner(model, [], system, user, 1, json_mode=bool(tools))
+                    except ModelBudgetExhausted:
+                        return {}
+                    except Exception as retry_error:
+                        if _quota_error(retry_error):
+                            _cool_down(name, retry_error)
+                            continue
+                if not decision:
                     with _lock:
-                        _last_error[name] = str(exc)[:160]
-                    logger.warning("%s call failed: %s", name, str(exc)[:160])
-                    continue
-                # A malformed tool call: let the model still decide, without tools.
-                try:
-                    decision = runner(model, [], system, user, 1)
-                except Exception as exc2:  # noqa: BLE001
-                    if _quota_error(exc2):
-                        _cool_down(name, exc2)
+                        _last_error[name] = f"provider error ({type(exc).__name__})"
+                    logger.warning("%s call failed with %s", name, type(exc).__name__)
                     continue
             if decision:
                 with _lock:
                     _answered.add(name)
                     _last_error.pop(name, None)
-                    _last_used["name"] = f"{name}:{GROQ_MODEL if name == 'groq' else GEMINI_MODEL}"
-                return decision
+                return {**decision, "_provider": f"{name}:{GROQ_MODEL if name == 'groq' else GEMINI_MODEL}"}
             with _lock:
                 _last_error[name] = "unparseable reply"
-            logger.warning("%s returned no usable decision (empty or unparseable reply)", name)
+            logger.warning("%s returned no usable decision", name)
         waits = [_cooldown_left(name) for name, _ in _providers()]
-        if waits and 0 < min(waits) <= 70.0:
-            wait_s = min(waits) + 0.2
-            logger.info("every provider is cooling down; waiting %.1fs for the first one to come back", wait_s)
-            time.sleep(wait_s)
+        if attempt == 0 and waits and 0 < min(waits) <= 2.0:
+            time.sleep(min(waits) + 0.15)
             continue
         break
     return {}

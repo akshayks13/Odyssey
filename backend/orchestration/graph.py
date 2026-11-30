@@ -6,6 +6,7 @@ pipeline at the shallowest agent the change touches; the Critic validates every 
 from __future__ import annotations
 
 from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.graph import END, START, StateGraph
 
 from agents.budget_agent import budget_agent_node
@@ -17,6 +18,7 @@ from agents.mobility_agent import mobility_agent_node
 from agents.trip_analyst import trip_analyst_node
 from orchestration.routing import route_after_analyst, route_after_critic, route_after_edit, route_entry
 from orchestration.state import TripState
+from services.itinerary_service import STATE_MODEL_TYPES
 
 
 def build_graph():
@@ -68,7 +70,8 @@ def build_graph():
         },
     )
 
-    return graph.compile(checkpointer=MemorySaver())
+    # Only our schema models can be reconstructed from a job's in-memory checkpoints.
+    return graph.compile(checkpointer=MemorySaver(serde=JsonPlusSerializer(allowed_msgpack_modules=STATE_MODEL_TYPES)))
 
 
 _compiled_graph = None

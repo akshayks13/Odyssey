@@ -68,6 +68,7 @@ def astar_route_search(
         return {
             "order": [start],
             "total_time_hours": 0.0,
+            "objective_hours": 0.0,
             "total_cost_inr": 0.0,
             "total_distance_km": 0.0,
             "nodes_expanded": 0,
@@ -83,15 +84,15 @@ def astar_route_search(
 
     start_visited = frozenset()
     start_h = _heuristic(graph, start, goal_set)
-    # heap: (f, g, tie, current, visited, elapsed_today, path, cost, distance)
+    # heap: (f, objective, tie, city, visited, elapsed_today, path, cost, distance, hours)
     open_heap: list[tuple] = [
-        (start_h, 0.0, next(counter), start, start_visited, 0.0, [start], 0.0, 0.0)
+        (start_h, 0.0, next(counter), start, start_visited, 0.0, [start], 0.0, 0.0, 0.0)
     ]
 
     best_partial: dict | None = None
 
     while open_heap:
-        f, g, _, current, visited, elapsed, path, cost, dist = heapq.heappop(open_heap)
+        _, g, _, current, visited, elapsed, path, cost, dist, hours = heapq.heappop(open_heap)
         nodes_expanded += 1
 
         state_key = (current, visited, int(elapsed * 10))
@@ -102,7 +103,8 @@ def astar_route_search(
         if visited == goal_set:
             return {
                 "order": path,
-                "total_time_hours": round(g, 2),
+                "total_time_hours": round(hours, 2),
+                "objective_hours": round(g, 2),
                 "total_cost_inr": round(cost, 2),
                 "total_distance_km": round(dist, 1),
                 "nodes_expanded": nodes_expanded,
@@ -116,7 +118,7 @@ def astar_route_search(
                 "g": g,
                 "cost": cost,
                 "dist": dist,
-                "elapsed": elapsed,
+                "hours": hours,
             }
 
         if nodes_expanded >= max_expansions:
@@ -125,7 +127,7 @@ def astar_route_search(
         if nodes_expanded > max_expansions * 3:
             break
 
-        for neighbor in goal_set - visited:
+        for neighbor in sorted(goal_set - visited):
             if not graph.has_edge(current, neighbor):
                 continue
             edge = graph[current][neighbor]
@@ -136,10 +138,10 @@ def astar_route_search(
             else:
                 # new calendar day, then travel
                 new_elapsed = hop if hop <= cap else cap
-            new_g = g + hop
+            new_g = g + hop + penalty
             new_visited = visited | {neighbor}
             new_h = _heuristic(graph, neighbor, goal_set - new_visited)
-            new_f = new_g + penalty + (1 + epsilon) * new_h
+            new_f = new_g + (1 + epsilon) * new_h
             heapq.heappush(
                 open_heap,
                 (
@@ -152,6 +154,7 @@ def astar_route_search(
                     path + [neighbor],
                     cost + edge["cost"],
                     dist + edge["distance"],
+                    hours + hop,
                 ),
             )
 
@@ -160,17 +163,22 @@ def astar_route_search(
         visited = set(best_partial["visited"])
         current = path[-1]
         g, cost, dist = best_partial["g"], best_partial["cost"], best_partial["dist"]
-        for remaining in goal_set - visited:
-            if graph.has_edge(current, remaining):
-                edge = graph[current][remaining]
-                g += edge["time"]
-                cost += edge["cost"]
-                dist += edge["distance"]
-                path.append(remaining)
-                current = remaining
+        hours = best_partial["hours"]
+        while reachable := sorted(node for node in goal_set - visited if graph.has_edge(current, node)):
+            remaining = min(reachable, key=lambda node: graph[current][node]["time"])
+            edge = graph[current][remaining]
+            hop = edge["time"]
+            g += hop + (over_cap_penalty if hop > cap else 0)
+            hours += hop
+            visited.add(remaining)
+            cost += edge["cost"]
+            dist += edge["distance"]
+            path.append(remaining)
+            current = remaining
         return {
             "order": path,
-            "total_time_hours": round(g, 2),
+            "total_time_hours": round(hours, 2),
+            "objective_hours": round(g, 2),
             "total_cost_inr": round(cost, 2),
             "total_distance_km": round(dist, 1),
             "nodes_expanded": nodes_expanded,
@@ -178,8 +186,9 @@ def astar_route_search(
         }
 
     return {
-        "order": [start, *must_visit],
+        "order": [start],
         "total_time_hours": 0.0,
+        "objective_hours": 0.0,
         "total_cost_inr": 0.0,
         "total_distance_km": 0.0,
         "nodes_expanded": nodes_expanded,

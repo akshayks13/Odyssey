@@ -17,6 +17,7 @@ Tools the model can call: `search_hotels`, `estimate_food_costs`. The code uses
 from __future__ import annotations
 
 import math
+from datetime import date, timedelta
 
 from algorithms.planning import PACE_CAPS, activity_is_excluded, plan_stays
 from llm import agent_trace, get_llm, llm_decide, llm_json
@@ -78,10 +79,7 @@ def budget_agent_node(state: TripState) -> dict:
     previous = state.get("budget_breakdown")
 
     # Apply budget-cut disruptions to the ceiling first.
-    ceiling = spec.budget_inr
-    for d in disruptions:
-        if d.type == DisruptionType.BUDGET_CUT and d.new_budget_inr:
-            ceiling = d.new_budget_inr
+    ceiling = min([spec.budget_inr, *(d.new_budget_inr for d in disruptions if d.type == DisruptionType.BUDGET_CUT and d.new_budget_inr)])
 
     tier = _budget_tier(ceiling / max(spec.travellers, 1))
     llm_note = ""
@@ -117,22 +115,31 @@ def budget_agent_node(state: TripState) -> dict:
         ),
     )
     if decision:
-        if decision.get("tier") in {"budget", "mid", "premium"}:
+        if decision.get("tier") in ("budget", "mid", "premium"):
             tier = decision["tier"]
-        drop_names = [str(n) for n in decision.get("drop_activities") or []]
+        requested_drops = decision.get("drop_activities")
+        drop_names = [name for name in requested_drops if isinstance(name, str)] if isinstance(requested_drops, list) else []
         llm_note = f" LLM tier={tier}"  # the tools it called arrive as `agent_meta` and show as chips
 
     # Days and nights per city: the Architect schedules from the same plan.
     order = route.ordered_destinations if route and route.ordered_destinations else [d.name for d in selected]
     inbound = {leg.destination: leg.duration_hours for leg in (route.legs if route else [])}
     counts = {name: len(acts) for name, acts in activities_by_dest.items()}
-    stay_plan = plan_stays(order, spec.duration_days, inbound, counts)
+    stay_plan = state.get("stay_plan") or plan_stays(order, spec.duration_days, inbound, counts)
     nights = {b.destination: b.nights for b in stay_plan}
     sight_days = {b.destination: b.days - (1 if b.travel_day else 0) for b in stay_plan}
     rooms = max(1, math.ceil(spec.travellers / ROOM_SIZE))
 
-    cities = [b.destination for b in stay_plan if b.destination in {d.name for d in selected}]
-    hotel_rows = pmap(lambda c: search_hotels.invoke({"destination": c, "budget_tier": tier}), cities, workers=4)
+    cities = [block.destination for block in stay_plan if block.nights > 0]
+    offset = 0
+    check_in = {}
+    for block in stay_plan:
+        check_in[block.destination] = (date.fromisoformat(spec.start_date) + timedelta(days=offset)).isoformat() if spec.start_date else ""
+        offset += block.days
+    hotel_rows = pmap(lambda city: search_hotels.invoke({
+        "destination": city, "budget_tier": tier, "check_in": check_in[city],
+        "nights": nights[city], "travellers": spec.travellers,
+    }), cities, workers=4)
     hotels_by_city = {c: [dict(h) for h in (rows or [])] for c, rows in zip(cities, hotel_rows)}
 
     accommodation_options = [
@@ -162,17 +169,10 @@ def budget_agent_node(state: TripState) -> dict:
     per_day = PACE_CAPS.get(locks.pace or spec.constraints.pace, 3)
     kept: dict[str, list] = {}
     for name, acts in activities_by_dest.items():
-        usable = sorted((a for a in acts if not activity_is_excluded(a.name, locks)), key=lambda a: a.preference_score, reverse=True)
+        usable = sorted((a for a in acts if not a.is_closed and not activity_is_excluded(a.name, locks)), key=lambda a: a.preference_score, reverse=True)
         kept[name] = usable[: max(1, per_day * max(1, sight_days.get(name, 1)))]
     dropped: list[str] = []
     dropped_ids: list[str] = []
-
-    for dest, acts in kept.items():
-        for act in list(acts):
-            if act.name in drop_names and len(acts) > 1:
-                acts.remove(act)
-                dropped.append(f"{act.name} ({dest})")
-                dropped_ids.append(act.id)
 
     def activities_total() -> float:
         costs = [a.cost_inr for acts in kept.values() for a in acts]
@@ -181,42 +181,41 @@ def budget_agent_node(state: TripState) -> dict:
     def total() -> float:
         return hotel_total() + food["total_inr"] + transport_cost + activities_total()
 
-    # Over budget: drop the lowest-value paid activities (only if that could close the gap), then take
-    # the cheapest hotel in cities the traveller did not choose a hotel for.
+    original_hotels = chosen.copy()
     over = total() - ceiling
     if over > 0:
-        removable = sorted(
-            ((d, a) for d, acts in kept.items() for a in acts if a.cost_inr > 0),
-            key=lambda pair: (pair[1].preference_score, -pair[1].cost_inr),
-        )
-        can_save = sum(a.cost_inr for d, a in removable if len(kept[d]) > 1) * spec.travellers
-        if can_save >= over:
-            for dest, act in removable:
-                if total() <= ceiling:
-                    break
-                if len(kept[dest]) > 1:
-                    kept[dest].remove(act)
-                    dropped.append(f"{act.name} ({dest})")
-                    dropped_ids.append(act.id)
         for city, rows in hotels_by_city.items():
             if total() > ceiling and city not in user_picked and rows:
-                chosen[city] = min(rows, key=lambda h: h["price_per_night_inr"])
+                chosen[city] = min(rows, key=lambda hotel: hotel["price_per_night_inr"])
+        removable = sorted(
+            ((city, activity) for city, acts in kept.items() for activity in acts
+             if activity.cost_inr > 0 and activity.name not in locks.pinned_activities),
+            key=lambda entry: (entry[1].name not in drop_names, entry[1].preference_score, -entry[1].cost_inr),
+        )
+        for city, activity in removable:
+            if total() <= ceiling:
+                break
+            if len(kept[city]) > 1:
+                kept[city].remove(activity)
+                dropped.append(f"{activity.name} ({city})")
+                dropped_ids.append(activity.id)
 
     grand_total = total()
     validation = validate_budget.invoke({"total_inr": grand_total, "ceiling_inr": ceiling})
 
     tradeoffs: list[str] = []
+    savings = sum((original_hotels[city]["price_per_night_inr"] - chosen[city]["price_per_night_inr"]) * nights[city] * rooms for city in chosen)
+    if savings > 0:
+        tradeoffs.append(f"Estimated savings from lower-priced rooms: ₹{savings:,.0f}")
     if dropped:
         tradeoffs.append(f"Dropped lowest-value activities to close budget gap: {', '.join(dropped)}")
     if not validation["within_budget"]:
-        all_rows = [h for rows in hotels_by_city.values() for h in rows]
-        avg_nights = max(1, round(sum(nights.values()) / max(1, len(nights))))
-        hotel_diff = (
-            (max(h["price_per_night_inr"] for h in all_rows) - min(h["price_per_night_inr"] for h in all_rows)) * avg_nights * rooms
-            if all_rows
-            else 0.0
+        hotel_diff = sum(
+            max(0.0, chosen[city]["price_per_night_inr"] - min(hotel["price_per_night_inr"] for hotel in rows)) * nights[city] * rooms
+            for city, rows in hotels_by_city.items() if city in chosen and city not in user_picked
         )
-        remaining_costs = [a.cost_inr for acts in kept.values() for a in acts if a.cost_inr > 0]
+        remaining_costs = [a.cost_inr * spec.travellers for acts in kept.values() if len(acts) > 1
+                           for a in acts if a.cost_inr > 0 and a.name not in locks.pinned_activities]
         options = generate_tradeoff_options.invoke(
             {
                 "over_by_inr": validation["over_by_inr"],
@@ -245,11 +244,16 @@ def budget_agent_node(state: TripState) -> dict:
         ],
         line_items=[
             BudgetLineItem(category="hotels", amount_inr=hotels_inr, notes=f"{sum(nights.values())} night(s), {rooms} room(s)"),
-            BudgetLineItem(category="food", amount_inr=food["total_inr"]),
+            BudgetLineItem(category="food", amount_inr=food["total_inr"], notes=food["source"]),
             BudgetLineItem(category="activities", amount_inr=activities_inr),
             BudgetLineItem(category="transport", amount_inr=transport_cost, notes=f"between cities ₹{between_cities:,.0f} + local ₹{local:,.0f}"),
         ],
         tradeoff_suggestions=tradeoffs,
+        unpriced_items=[
+            *(f"Accommodation in {city} ({nights[city]} nights)" for city in cities if city not in chosen),
+            *(f"Transport from {leg.origin} to {leg.destination}" for leg in ([*route.legs, route.return_leg] if route else [])
+              if leg and not leg.available),
+        ],
     )
 
     status = "within budget" if validation["within_budget"] else f"over by ₹{validation['over_by_inr']:.0f}"
@@ -266,7 +270,7 @@ def budget_agent_node(state: TripState) -> dict:
         # already fits was never trimmed, so it must not claim to have been.
         "agent_meta": agent_trace(
             decision,
-            algorithms=["greedy trimming: lowest-value sights first, then cheapest hotels"] if over > 0 else [],
+            algorithms=["Greedy budget trimming: cheaper rooms and optional activities"] if over > 0 else [],
             note=f"over the ceiling at first; dropped {len(dropped)} sight(s)" if over > 0 and dropped else ("over the ceiling at first" if over > 0 else ""),
         ),
         "agent_messages": [message],

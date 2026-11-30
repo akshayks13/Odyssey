@@ -1,22 +1,34 @@
-"""SQLite store for finalized itineraries and the graph state behind them (so a plan can be edited after a restart)."""
+"""SQLite storage for published itineraries and their validated planner input."""
+
 from __future__ import annotations
 
-import base64
 import json
 import logging
 from datetime import datetime, timezone
 
-from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
-from sqlalchemy import Column, DateTime, Float, LargeBinary, String, Text, create_engine
+from pydantic import TypeAdapter, ValidationError
+from sqlalchemy import Column, DateTime, Float, LargeBinary, String, Text, create_engine, event
 from sqlalchemy.orm import Session, declarative_base
 
 from config import BACKEND_DIR, DB_PATH
+from models import schemas
+from orchestration.state import TripState
 
-logger = logging.getLogger("odyssey.itinerary_service")
-
-engine = create_engine(f"sqlite:///{DB_PATH}", future=True)
-_serde = JsonPlusSerializer()
+logger = logging.getLogger(__name__)
+engine = create_engine(f"sqlite:///{DB_PATH}", connect_args={"timeout": 10})
 Base = declarative_base()
+_STATE_SCHEMA = TypeAdapter(TripState)
+STATE_FORMAT = "odyssey-json-v1"
+STATE_MODEL_TYPES = [
+    (schemas.__name__, name) for name, value in vars(schemas).items()
+    if isinstance(value, type) and value.__module__ == schemas.__name__
+]
+
+
+@event.listens_for(engine, "connect")
+def _sqlite_options(connection, _record):
+    connection.execute("PRAGMA foreign_keys=ON")
+    connection.execute("PRAGMA journal_mode=WAL")
 
 
 class SavedItinerary(Base):
@@ -36,20 +48,27 @@ class SavedState(Base):
     state_blob = Column(LargeBinary, nullable=False)
 
 
-Base.metadata.create_all(engine)
+def encode_state(values: TripState) -> bytes:
+    return _STATE_SCHEMA.dump_json(values, exclude={"agent_messages", "agent_meta"})
 
 
-def save_itinerary(thread_id: str, payload: dict) -> None:
-    score = payload.get("score") or 0.0
-    with Session(engine) as session:
-        row = session.get(SavedItinerary, thread_id)
-        if row is None:
-            row = SavedItinerary(thread_id=thread_id)
-            session.add(row)
-        row.payload_json = json.dumps(payload, default=str)
-        row.score = float(score or 0.0)
-        row.updated_at = datetime.now(timezone.utc)
-        session.commit()
+def decode_state(blob: bytes) -> TripState:
+    return _STATE_SCHEMA.validate_json(blob)
+
+
+def write_plan(session: Session, thread_id: str, payload: dict, blob: bytes) -> None:
+    session.merge(SavedItinerary(
+        thread_id=thread_id,
+        payload_json=json.dumps(payload, default=str, allow_nan=False),
+        score=payload.get("score") or 0.0,
+        updated_at=datetime.now(timezone.utc),
+    ))
+    session.merge(SavedState(thread_id=thread_id, state_type=STATE_FORMAT, state_blob=blob))
+
+
+def save_plan(thread_id: str, payload: dict, values: TripState) -> None:
+    with Session(engine) as session, session.begin():
+        write_plan(session, thread_id, payload, encode_state(values))
 
 
 def load_itinerary(thread_id: str) -> dict | None:
@@ -60,67 +79,31 @@ def load_itinerary(thread_id: str) -> dict | None:
         try:
             return json.loads(row.payload_json)
         except json.JSONDecodeError:
+            logger.warning("Invalid itinerary JSON for trip %s", thread_id)
             return None
 
 
-def save_state(thread_id: str, values: dict) -> None:
-    kind, blob = _serde.dumps_typed({k: v for k, v in values.items() if k != "agent_messages"})
-    with Session(engine) as session:
-        session.merge(SavedState(thread_id=thread_id, state_type=kind, state_blob=blob))
-        session.commit()
-
-
-def save_plan(thread_id: str, payload: dict, values: dict) -> None:
-    """Save the itinerary and its editable graph state together, in one transaction.
-
-    Saving them as two separate commits (the original shape of this module) left a window
-    where a crash or a `--reload` restart between the two writes could leave a thread with a
-    perfectly good itinerary but no state row — that plan renders fine on load but every edit
-    404s with a misleading "unknown thread". One commit makes that window impossible.
-    """
-    score = payload.get("score") or 0.0
-    kind, blob = _serde.dumps_typed({k: v for k, v in values.items() if k != "agent_messages"})
-    with Session(engine) as session:
-        row = session.get(SavedItinerary, thread_id)
-        if row is None:
-            row = SavedItinerary(thread_id=thread_id)
-            session.add(row)
-        row.payload_json = json.dumps(payload, default=str)
-        row.score = float(score or 0.0)
-        row.updated_at = datetime.now(timezone.utc)
-        session.merge(SavedState(thread_id=thread_id, state_type=kind, state_blob=blob))
-        session.commit()
-
-
-def load_state(thread_id: str) -> dict | None:
+def load_state(thread_id: str) -> TripState | None:
     with Session(engine) as session:
         row = session.get(SavedState, thread_id)
-        if row is None:
+        if row is None or row.state_type != STATE_FORMAT:
             return None
         try:
-            return _serde.loads_typed((row.state_type, row.state_blob))
-        except Exception:  # noqa: BLE001 — a corrupt/incompatible blob is "no saved state", not a 500
-            logger.exception("failed to deserialize saved state for thread %s", thread_id)
+            return decode_state(row.state_blob)
+        except ValidationError:
+            logger.warning("Invalid saved state for trip %s", thread_id)
             return None
 
 
-SAMPLE_PATH = BACKEND_DIR / "sample_trip.json"
+def sample_plan() -> tuple[dict, bytes]:
+    from api.sse import serialize_final_state
 
-
-def copy_sample(thread_id: str) -> bool:
-    """Store the saved sample trip under a new thread, so it opens and can be edited like any plan."""
-    if not SAMPLE_PATH.exists():
-        return False
-    sample = json.loads(SAMPLE_PATH.read_text())
-    payload = sample["payload"]
-    with Session(engine) as session:  # one transaction: see save_plan's note on why this must not be two commits
-        row = session.get(SavedItinerary, thread_id)
-        if row is None:
-            row = SavedItinerary(thread_id=thread_id)
-            session.add(row)
-        row.payload_json = json.dumps(payload, default=str)
-        row.score = float(payload.get("score") or 0.0)
-        row.updated_at = datetime.now(timezone.utc)
-        session.merge(SavedState(thread_id=thread_id, state_type=sample["state_type"], state_blob=base64.b64decode(sample["state_blob"])))
-        session.commit()
-    return True
+    sample = json.loads((BACKEND_DIR / "sample_trip.json").read_text(encoding="utf-8"))
+    state = _STATE_SCHEMA.validate_python(sample["state"])
+    activities = {a.id: a for options in state.get("candidate_activities", {}).values() for a in options}
+    for key in ("draft_itinerary", "final_itinerary"):
+        for day in state[key].days:
+            for item in day.items:
+                if activity := activities.get(item.activity_id):
+                    item.coordinates = activity.coordinates
+    return {**sample["payload"], **serialize_final_state(state)}, encode_state(state)

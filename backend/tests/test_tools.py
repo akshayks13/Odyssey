@@ -6,7 +6,7 @@ import json
 import time
 from langchain_core.messages import AIMessage
 
-import tools.foursquare_api as fsq
+import tools.places as fsq
 import tools.mapbox_api as mapbox
 import tools.travel_market as market
 import tools.weather as weather
@@ -26,11 +26,11 @@ def test_geocode_location_mapbox_then_openstreetmap_then_not_found(monkeypatch):
     found = mapbox.geocode_location.invoke({"place_name": "Munnar, India"})  # the fake world answers as OpenStreetMap
     assert found["source"] == "osm" and 9.5 < found["lat"] < 10.5
     monkeypatch.setattr(mapbox, "MAPBOX_API_KEY", "pk.test")
-    monkeypatch.setattr(mapbox.httpx, "get", lambda *a, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"features": [{"center": [77.06, 10.09], "text": "Munnar"}]}})())
+    monkeypatch.setattr(mapbox._client, "get", lambda *a, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"features": [{"center": [77.06, 10.09], "text": "Munnar"}]}})())
     mapbox._geocode_cache.clear()
     assert mapbox.geocode_location.invoke({"place_name": "Munnar, India"})["source"] == "mapbox"
     monkeypatch.setattr(mapbox, "_nominatim", lambda p: None)
-    monkeypatch.setattr(mapbox.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(mapbox._client, "get", lambda *a, **k: (_ for _ in ()).throw(mapbox.httpx.ConnectError("down")))
     mapbox._geocode_cache.clear()
     miss = mapbox.geocode_location.invoke({"place_name": "Nowhere At All"})
     assert miss["lat"] is None and miss["source"] == "not_found"
@@ -48,7 +48,7 @@ def test_osrm_answers_when_mapbox_does_not_and_its_times_are_stretched_to_real_r
     """Mapbox blocked: OpenStreetMap's road distance is used, with OSRM's free-flow time x1.4."""
     mapbox._directions_cache.clear()
     monkeypatch.setattr(mapbox, "_osrm", REAL_OSRM)  # the fake world replaces it in other tests
-    monkeypatch.setattr(mapbox.httpx, "get", lambda *a, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"routes": [{"distance": 84000, "duration": 5400}]}})())
+    monkeypatch.setattr(mapbox._client, "get", lambda *a, **k: type("R", (), {"raise_for_status": lambda s: None, "json": lambda s: {"routes": [{"distance": 84000, "duration": 5400}]}})())
     out = mapbox.get_directions.invoke({"origin": "Munnar", "destination": "Thekkady"})
     assert out["source"] == "osrm" and out["distance_km"] == 84.0 and out["duration_hours"] == pytest.approx(1.5 * 1.4)
     mapbox._directions_cache.clear()
@@ -57,10 +57,11 @@ def test_osrm_answers_when_mapbox_does_not_and_its_times_are_stretched_to_real_r
 def test_drive_times_are_reported_unavailable_not_invented_when_every_service_is_down(monkeypatch):
     mapbox._directions_cache.clear()
     monkeypatch.setattr(mapbox, "_osrm", REAL_OSRM)
-    monkeypatch.setattr(mapbox.httpx, "get", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("down")))
+    monkeypatch.setattr(mapbox._client, "get", lambda *a, **k: (_ for _ in ()).throw(mapbox.httpx.ConnectError("down")))
     out = mapbox.get_directions.invoke({"origin": "Munnar", "destination": "Thekkady"})
     assert out["source"] == "unavailable" and out["duration_hours"] == 0.0
-    assert "Thekkady" not in {k[1] for k in mapbox._directions_cache}, "a failed lookup is not remembered"
+    monkeypatch.setattr(mapbox, "_osrm", lambda *_: {"distance_km": 10.0, "duration_hours": 0.5, "cost_inr": 80, "source": "osrm"})
+    assert mapbox.get_directions.invoke({"origin": "Munnar", "destination": "Thekkady"})["source"] == "osrm"
 
 
 def test_travel_time_matrix_is_square_with_a_zero_diagonal():
@@ -165,12 +166,12 @@ def test_weather_never_breaks_a_plan(monkeypatch):
 
 def test_rain_and_storms_are_reported(monkeypatch):
     monkeypatch.setattr(weather, "_fetch", lambda lat, lng, s, e, h: [_day(s.isoformat(), "Thunderstorm", 30.0, 95, True)])
-    out = weather.check_weather_disruptions.invoke({"destinations": ["Munnar"], "start_date": "2099-01-05", "days": 1})
+    out = weather.check_weather_disruptions.invoke({"destinations": ["Munnar"], "start_date": weather.date.today().isoformat(), "days": 1})
     assert out["issues"] and "storms on" in out["issues"][0]["message"]
-    assert market.check_transport_disruptions.invoke({"destination": "Munnar", "start_date": "2099-01-05"})["disrupted"] is True
+    assert market.check_transport_disruptions.invoke({"destination": "Munnar", "start_date": weather.date.today().isoformat()})["disrupted"] is True
     monkeypatch.setattr(weather, "_fetch", lambda lat, lng, s, e, h: [_day(s.isoformat())])
-    assert weather.check_weather_disruptions.invoke({"destinations": ["Munnar"], "start_date": "2099-01-05"})["issues"] == []
-    assert market.check_transport_disruptions.invoke({"destination": "Munnar", "start_date": "2099-01-05"})["disrupted"] is False
+    assert weather.check_weather_disruptions.invoke({"destinations": ["Munnar"], "start_date": weather.date.today().isoformat()})["issues"] == []
+    assert market.check_transport_disruptions.invoke({"destination": "Munnar", "start_date": weather.date.today().isoformat()})["disrupted"] is False
 
 
 # --- pure tools --------------------------------------------------------------------------------------------------------------

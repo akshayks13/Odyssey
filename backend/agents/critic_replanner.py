@@ -20,7 +20,8 @@ reply is the replan directive.
 from __future__ import annotations
 
 from config import MAX_REPLAN_ITERATIONS
-from llm import agent_trace, get_llm, llm_decide
+from algorithms.optimizer import compute_score, infer_archetype
+from llm import agent_trace
 from models.schemas import (
     AgentConflict,
     Disruption,
@@ -32,10 +33,8 @@ from models.schemas import (
     ValidationReport,
 )
 from orchestration.state import TripState
-from tools.travel_market import check_transport_disruptions
 from tools.budget_validator import validate_budget
 from tools.schedule_validator import check_schedule_conflicts
-from tools.weather import check_weather_disruptions
 
 _SEVERITY_ORDER = {IssueSeverity.HIGH: 0, IssueSeverity.MEDIUM: 1, IssueSeverity.LOW: 2}
 
@@ -48,7 +47,7 @@ _DISRUPTION_TARGET_AGENT = {
 
 # Plan-quality problems worth another look at the cities while a plan is first built. An edit is not a
 # reason to re-pick them: the traveller asked for one change.
-_ONLY_WHILE_PLANNING = {"LEISURE_DAY", "TRAVEL_OVERLOAD", "ALL_TRAVEL", "NO_BASE"}
+_ONLY_WHILE_PLANNING = {"LEISURE_DAY", "TRAVEL_OVERLOAD", "ALL_TRAVEL", "NO_SIGHTSEEING", "NO_BASE"}
 
 _DISRUPTION_ISSUE_TYPE = {
     DisruptionType.WEATHER: "WEATHER",
@@ -63,18 +62,19 @@ def critic_replanner_node(state: TripState) -> dict:
     disruptions: list[Disruption] = state.get("disruptions", [])
     iteration = state.get("iteration_count", 0)
 
-    touched_names = {d.name for d in state.get("selected_destinations", [])}
-    if itinerary:
-        touched_names |= {day.destination for day in itinerary.days}
-
     issues: list[ValidationIssue] = []
-    decision: dict = {}  # only set when the plan fails and a specialist has to be chosen
 
+    spec = state.get("trip_spec")
     active_cuts = [d.new_budget_inr for d in disruptions if d.type == DisruptionType.BUDGET_CUT and d.new_budget_inr]
     effective_ceiling = min(active_cuts) if active_cuts else (budget.ceiling_inr if budget else None)
+    if active_cuts and spec:
+        effective_ceiling = min(spec.budget_inr, effective_ceiling)
+        spec = spec.model_copy(update={"budget_inr": effective_ceiling})
 
     if budget and effective_ceiling is not None:
         b_check = validate_budget.invoke({"total_inr": budget.total_inr, "ceiling_inr": effective_ceiling})
+        if b_check["within_budget"] and budget.ceiling_inr != effective_ceiling:
+            issues.append(ValidationIssue(type="BUDGET_CEILING", message="Update the displayed budget ceiling.", target_agent="budget_agent"))
         if not b_check["within_budget"]:
             route_cost = state["route"].total_cost_inr if state.get("route") else 0.0
             transport_heavy = route_cost >= 0.4 * effective_ceiling  # hotels and food cannot be cut enough: change how they travel
@@ -105,7 +105,7 @@ def critic_replanner_node(state: TripState) -> dict:
     if itinerary:  # a night with no hotel means the hotel lookup failed; Budget retries it
         already_retried = bool((state.get("replan_directives") or [None])[-1] and state["replan_directives"][-1].constraints.get("issue") == "NO_HOTEL")
         for city in dict.fromkeys(d.destination for d in itinerary.days[:-1] if d.overnight_hotel is None):
-            if already_retried:  # Budget looked again and still found none: stay somewhere else nearby
+            if already_retried and not (spec and spec.constraints.fixed_base):
                 issues.append(
                     ValidationIssue(
                         type="NO_BASE",
@@ -124,11 +124,26 @@ def critic_replanner_node(state: TripState) -> dict:
                         target_agent="budget_agent",
                     )
                 )
-    spec = state.get("trip_spec")
     route = state.get("route")
     if itinerary:
-        for day in itinerary.days:
-            if day.kind == "leisure" and day.day_number not in locks.free_days:
+        scheduled_days = [day for day in itinerary.days if day.day_number not in locks.free_days]
+        if scheduled_days and not any(item.kind == "activity" for day in itinerary.days for item in day.items):
+            all_travel = all(day.kind == "travel" for day in scheduled_days)
+            issues.append(
+                ValidationIssue(
+                    type="ALL_TRAVEL" if all_travel else "NO_SIGHTSEEING",
+                    severity=IssueSeverity.MEDIUM,
+                    message=(
+                        "Getting there and back takes all the time: not a single sight fits. Add days, or choose a faster way to travel."
+                        if all_travel else "No activities could be scheduled for this trip."
+                    ),
+                    target_agent="mobility_agent" if all_travel else "destination_agent",
+                )
+            )
+        else:
+            for day in scheduled_days:
+                if day.kind != "leisure":
+                    continue
                 issues.append(
                     ValidationIssue(
                         type="LEISURE_DAY",
@@ -138,15 +153,6 @@ def critic_replanner_node(state: TripState) -> dict:
                         target_agent="destination_agent",
                     )
                 )
-    if itinerary and not any(i.kind == "activity" for d in itinerary.days for i in d.items):
-        issues.append(
-            ValidationIssue(
-                type="ALL_TRAVEL",
-                severity=IssueSeverity.MEDIUM,
-                message="Getting there and back takes all the time: not a single sight fits. Add days, or choose a faster way to travel.",
-                target_agent="mobility_agent",
-            )
-        )
     if route and spec:
         origin = (spec.origin_city or "").strip().lower()
         for leg in [route.legs[0] if route.legs else None, route.return_leg]:
@@ -161,7 +167,7 @@ def critic_replanner_node(state: TripState) -> dict:
                     )
                 )
         for leg in [*route.legs, route.return_leg]:
-            if leg and leg.mode.value == "road" and leg.source == "unavailable":  # no road between them, and no flight or train was found either
+            if leg and (not leg.available or leg.source == "unavailable"):  # no road between them, and no flight or train was found either
                 between_stops = leg.origin.strip().lower() != origin and leg.destination.strip().lower() != origin
                 issues.append(
                     ValidationIssue(
@@ -174,7 +180,7 @@ def critic_replanner_node(state: TripState) -> dict:
                 )
                 break
         for leg in route.legs:
-            if leg.origin.strip().lower() != origin and leg.mode.value != "air" and leg.duration_hours > spec.constraints.max_daily_travel_hours:
+            if leg.available and leg.origin.strip().lower() != origin and leg.mode.value != "air" and leg.duration_hours > spec.constraints.max_daily_travel_hours:
                 issues.append(
                     ValidationIssue(
                         type="TRAVEL_OVERLOAD",
@@ -187,24 +193,65 @@ def critic_replanner_node(state: TripState) -> dict:
                     )
                 )
 
-    for d in disruptions:
-        issue_type = _DISRUPTION_ISSUE_TYPE.get(d.type)
-        if issue_type is None:
-            continue
-        if d.target not in touched_names:
-            continue
-        issues.append(
-            ValidationIssue(
-                type=issue_type,
-                day=d.day,
-                severity=IssueSeverity.HIGH,
-                message=f"{issue_type} disruption at {d.target}: {d.description}",
-                target_agent=_DISRUPTION_TARGET_AGENT[d.type],
-            )
-        )
+    if itinerary and spec:
+        if len(itinerary.days) != spec.duration_days:
+            issues.append(ValidationIssue(type="TRIP_LENGTH", severity=IssueSeverity.HIGH,
+                                          message="The schedule does not cover every requested day.", target_agent="itinerary_architect"))
+        for day in itinerary.days:
+            transfers = [leg for leg in (day.travel_leg, day.departure_leg) if leg and leg.available]
+            travel_hours = sum(leg.duration_hours + (0.5 if leg.mode.value == "road" else 1.5) for leg in transfers)
+            if travel_hours > 15:
+                issues.append(ValidationIssue(type="TRAVEL_WINDOW", day=day.day_number, severity=IssueSeverity.HIGH,
+                                              message=f"Day {day.day_number} needs about {travel_hours:.1f} hours for travel and transfers.",
+                                              target_agent="mobility_agent"))
 
-    valid = len(issues) == 0
+    for event in disruptions:
+        issue_type = _DISRUPTION_ISSUE_TYPE.get(event.type)
+        if issue_type is None or not itinerary:
+            continue
+        target = event.target.casefold()
+        days = [day for day in itinerary.days if event.day is None or event.day == day.day_number]
+        agent = _DISRUPTION_TARGET_AGENT[event.type]
+        if event.type == DisruptionType.TRANSPORT:
+            affected = [leg for day in days for leg in (day.travel_leg, day.departure_leg)
+                        if leg and target in {leg.origin.casefold(), leg.destination.casefold()}]
+            unresolved = any(leg.available and not leg.reason for leg in affected)
+        elif event.day is not None:
+            agent = "itinerary_architect"
+            if event.type == DisruptionType.WEATHER:
+                unresolved = any(day.destination.casefold() == target and "Simulated rain" not in (day.note or "") and day.kind == "sightseeing" for day in days)
+            else:
+                unresolved = any(
+                    (day.destination.casefold() == target and day.kind == "sightseeing")
+                    or any(item.activity_name.casefold() == target for item in day.items)
+                    for day in days
+                )
+        else:
+            unresolved = any(
+                day.destination.casefold() == target or any(item.activity_name.casefold() == target for item in day.items)
+                for day in days
+            )
+        if unresolved:
+            issues.append(ValidationIssue(
+                type=issue_type, day=event.day, severity=IssueSeverity.HIGH,
+                message=f"{event.target}: {event.description}", target_agent=agent,
+            ))
+
+    valid = not issues
     score = itinerary.optimization_score if itinerary else 0.0
+    if itinerary and spec and itinerary.score_breakdown:
+        bits = itinerary.score_breakdown
+        scored = compute_score(
+            preference_satisfaction=bits["preference_satisfaction"],
+            activity_quality=bits["activity_quality"],
+            route_efficiency=bits["route_efficiency"],
+            budget_efficiency=bits["budget_efficiency"],
+            travel_burden=bits["travel_burden_penalty"],
+            constraint_violations=min(1.0, 0.15 * len(issues)),
+            archetype=infer_archetype(spec.preferences.as_dict(), spec.budget_inr, spec.travellers),
+        )
+        score = scored["total"]
+        itinerary = itinerary.model_copy(update={"optimization_score": score, "score_breakdown": scored["breakdown"]})
     report = ValidationReport(valid=valid, issues=issues, score=score)
 
     conflicts = list(state.get("conflicts", []))
@@ -224,72 +271,55 @@ def critic_replanner_node(state: TripState) -> dict:
 
     replan_directives: list[ReplanDirective] = []
     final_itinerary = None
-    remaining_disruptions = disruptions
+    remaining_disruptions = [event for event in disruptions if event.type != DisruptionType.BUDGET_CUT]
 
     is_last_allowed_pass = (iteration + 1) >= MAX_REPLAN_ITERATIONS
 
-    # Whatever was sent back last time already had its retry; if it is still here, another pass won't fix it.
     previous = (state.get("replan_directives") or [None])[-1]
-    retried = previous.constraints.get("issue") if previous else None
+    attempts = list(state.get("replan_attempts", []))
+    legacy_retry = previous.constraints.get("issue") if previous and not attempts else None
     editing = state.get("edit_directive") is not None
-    actionable = [i for i in issues if i.type != retried and not (editing and i.type in _ONLY_WHILE_PLANNING)]
+
+    def issue_key(issue):
+        return f"{issue.type}|{issue.target_agent}|{issue.day}|{issue.message}"
+
+    actionable = [
+        issue for issue in issues
+        if issue_key(issue) not in attempts and issue.type != legacy_retry
+        and not (editing and issue.type in _ONLY_WHILE_PLANNING)
+    ]
 
     if valid:
         final_itinerary = itinerary
-        remaining_disruptions = []
         message = "Critic: itinerary valid — no violations detected."
     elif is_last_allowed_pass:
         final_itinerary = itinerary  # best-effort plan after exhausting replan budget
-        remaining_disruptions = []
         message = (
             f"Critic: max iterations ({MAX_REPLAN_ITERATIONS}) reached with {len(issues)} "
             "unresolved issue(s) — returning best-effort plan."
         )
     elif not actionable:
         final_itinerary = itinerary
-        remaining_disruptions = []
         message = f"Critic: {len(issues)} issue(s) remain after a retry — returning the plan as it stands."
     else:
         # What the traveller reported (a closure, a storm, a strike) comes first; then by severity.
         issues_sorted = sorted(actionable, key=lambda i: (i.type not in _DISRUPTION_ISSUE_TYPE.values(), _SEVERITY_ORDER.get(i.severity, 1)))
         top_issue = issues_sorted[0]
         target = top_issue.target_agent or "itinerary_architect"
-        llm_note = ""
-        decision = llm_decide(
-            get_llm(),
-            tools=[check_weather_disruptions, check_transport_disruptions],
-            system=(
-                "You are Odyssey's Critic & Replanner — the coordinator, not a seventh planner. "
-                "ROLE: validate the draft and, if it fails, re-invoke exactly one specialist. "
-                "YOU DECIDE: target_agent = destination_agent | mobility_agent | budget_agent | "
-                "itinerary_architect. "
-                "YOU MUST NOT: rewrite days yourself, restart Trip Analyst, or re-run every agent. "
-                "Call the weather or transport checks to verify a reported disruption. Pick the cheapest-damage repair. "
-                "Reply ONLY with JSON: {\"target_agent\": \"destination_agent|budget_agent|"
-                "mobility_agent|itinerary_architect\", \"reason\": \"...\"}."
-            ),
-            user=f"Issues: {[i.model_dump() for i in issues]}. Heuristic top: {top_issue.type} -> {target}.",
-        )
-        allowed = {"destination_agent", "budget_agent", "mobility_agent", "itinerary_architect"}
-        if decision.get("target_agent") in allowed:
-            target = decision["target_agent"]
-            llm_note = f" LLM routed to {target}"
-        replan_directives.append(
-            ReplanDirective(
-                target_agent=target,
-                reason=f"{top_issue.message} {decision.get('reason') or ''}".strip(),
-                constraints={"issue": top_issue.type, "avoid": top_issue.avoid},
-            )
-        )
-
-        remaining_disruptions = disruptions
+        attempts.append(issue_key(top_issue))
+        replan_directives.append(ReplanDirective(
+            target_agent=target, reason=top_issue.message, constraints={"issue": top_issue.type, "avoid": top_issue.avoid},
+        ))
         message = (
-            f"Critic: found {len(issues)} issue(s) (top: {top_issue.type}), routing to "
-            f"{target} (replan iteration {iteration + 1}/{MAX_REPLAN_ITERATIONS}).{llm_note}"
+            f"Critic: found {len(issues)} issue(s), routing {top_issue.type} to {target} "
+            f"(pass {iteration + 1}/{MAX_REPLAN_ITERATIONS})."
         )
 
     return {
         "validation_report": report,
+        "trip_spec": spec,
+        "optimization_score": score,
+        "replan_attempts": attempts,
         "replan_directives": replan_directives,
         "iteration_count": iteration + 1,
         "conflicts": conflicts,
@@ -297,7 +327,6 @@ def critic_replanner_node(state: TripState) -> dict:
         "disruptions": remaining_disruptions,
         "edit_request": None,
         "agent_meta": agent_trace(
-            decision,
             algorithms=["budget / schedule / route validation"],
             note=("valid" if valid else f"{len(issues)} issue(s): " + ", ".join(dict.fromkeys(i.type for i in issues))),
         ),

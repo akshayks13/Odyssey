@@ -50,7 +50,6 @@ def test_scenario_weather_closure_replans_destination():
         type=DisruptionType.CLOSURE,
         target=closed,
         description="Heavy rain damage, closed for repairs",
-        day=1,
     )
     GRAPH.update_state(
         config,
@@ -107,7 +106,7 @@ from datetime import date, timedelta
 import pytest
 
 import tools.cost_calculator as cost
-import tools.foursquare_api as fsq
+import tools.places as fsq
 import tools.mapbox_api as mapbox
 import tools.travel_market as market
 from agents.trip_analyst import _finalize, trip_analyst_node
@@ -234,9 +233,9 @@ def test_a_failed_lookup_is_not_remembered(monkeypatch):
 
 def _weather_rows(*rainy_flags):
     return lambda lat, lng, start, end, historical: [
-        {"date": start.isoformat(), "tmin": 22.0, "tmax": 29.0, "rain_mm": 14.0 if r else 0.0, "rain_chance": 90 if r else 10,
+        {"date": (start + timedelta(days=index)).isoformat(), "tmin": 22.0, "tmax": 29.0, "rain_mm": 14.0 if r else 0.0, "rain_chance": 90 if r else 10,
          "condition": "Rain" if r else "Clear", "rainy": r}
-        for r in rainy_flags[: (end - start).days + 1]
+        for index, r in enumerate(rainy_flags[: (end - start).days + 1])
     ]
 
 
@@ -267,12 +266,13 @@ def test_a_rainy_day_gets_indoor_sights_and_a_dry_day_the_outdoor_ones(planning_
 
     monkeypatch.setattr("tools.weather._fetch", _weather_rows(True, False))  # day 1 rain, day 2 dry
     state = _sights_state(planning_state)
+    state["trip_spec"].start_date = (date.today() + timedelta(days=2)).isoformat()
     days = itinerary_architect_node(state)["draft_itinerary"].days
     first = [i.activity_name for i in days[0].items if i.kind == "activity"]
     second = [i.activity_name for i in days[1].items if i.kind == "activity"]
     assert first == ["Museum"], "rain: the indoor sight comes first, the outdoor favourites wait"
     assert second == ["Trek"], "a dry day gets the traveller's favourite"
-    assert days[0].weather.rainy and days[0].weather.rain_chance == 90 and "Rain likely" in (days[0].note or "")
+    assert days[0].weather.rainy and days[0].weather.rain_chance == 90 and "Forecast rain" in (days[0].note or "")
     assert days[1].weather.rainy is False
 
 
