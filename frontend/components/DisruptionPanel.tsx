@@ -30,14 +30,15 @@ export function DisruptionPanel({
 
   return (
     <div className="rounded-3xl border border-line bg-white p-5">
-      <h3 className="font-semibold text-ink">What if something changes?</h3>
+      <h3 className="font-semibold text-ink">Simulate a disruption</h3>
       <p className="mb-4 mt-1 text-sm text-muted">
-        Try a closure, weather alert, transport issue, or a tighter budget. We’ll update the itinerary.
+        Explore how a hypothetical disruption could change this itinerary.
       </p>
 
       <div className="mb-4">
-        <label className="mb-1 block text-xs font-medium text-muted">Place</label>
+        <label htmlFor="disruption-place" className="mb-1 block text-xs font-medium text-muted">Place</label>
         <select
+          id="disruption-place"
           value={primary}
           onChange={(e) => setTarget(e.target.value)}
           className="w-full rounded-full border border-line bg-white px-3 py-2 text-sm text-ink focus:border-brand-primary focus:outline-none"
@@ -58,8 +59,7 @@ export function DisruptionPanel({
               thread_id: threadId,
               type: "closure",
               target: primary,
-              description: `${primary} closed due to landslide/maintenance`,
-              day: 1,
+              description: `${primary} closure simulation`,
             })
           }
           className={buttonClass}
@@ -74,8 +74,7 @@ export function DisruptionPanel({
               thread_id: threadId,
               type: "weather",
               target: primary,
-              description: `Heavy rain warning issued for ${primary}`,
-              day: 1,
+              description: `Simulated heavy rain in ${primary}`,
             })
           }
           className={buttonClass}
@@ -90,8 +89,7 @@ export function DisruptionPanel({
               thread_id: threadId,
               type: "transport",
               target: primary,
-              description: `Transport strike affecting routes to ${primary}`,
-              day: 1,
+              description: `Simulated transport strike near ${primary}`,
             })
           }
           className={buttonClass}
@@ -100,14 +98,14 @@ export function DisruptionPanel({
           Transport issue
         </button>
         <button
-          disabled={disabled}
+          disabled={disabled || budgetCeiling <= 1}
           onClick={() =>
             onInject({
               thread_id: threadId,
               type: "budget_cut",
               target: "trip",
               description: "Sponsor withdrew funding — budget reduced",
-              new_budget_inr: Math.round(budgetCeiling * 0.7),
+              new_budget_inr: Math.floor(budgetCeiling * 70) / 100,
             })
           }
           className={buttonClass}

@@ -1,0 +1,6 @@
+.next
+.next-test
+node_modules
+.env.local
+playwright-report
+test-results

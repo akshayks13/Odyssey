@@ -38,8 +38,8 @@ const config: Config = {
         },
       },
       fontFamily: {
-        sans: ["var(--font-sans)", "system-ui", "sans-serif"],
-        display: ["var(--font-display)", "Georgia", "serif"],
+        sans: ["Source Sans 3 Variable", "system-ui", "sans-serif"],
+        display: ["Fraunces Variable", "Georgia", "serif"],
       },
       boxShadow: {
         search: "0 1px 8px rgba(28, 25, 23, 0.12)",

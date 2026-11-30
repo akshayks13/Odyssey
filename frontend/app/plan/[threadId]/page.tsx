@@ -1,227 +1,193 @@
 "use client";
 
-import { FormEvent, useEffect, useRef, useState } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useParams } from "next/navigation";
 import Link from "next/link";
-import { CloudRain, HelpCircle, Info } from "lucide-react";
-import { fetchItinerary, openSample } from "@/lib/api";
-import { useAgentStream } from "@/lib/useAgentStream";
-import { AgentStepEvent, Destination } from "@/lib/types";
 import { AgentTimeline } from "@/components/AgentTimeline";
-import { ChatTurn, EditBox } from "@/components/EditBox";
-import { ItineraryView } from "@/components/ItineraryView";
-import { MapView } from "@/components/MapView";
-import { BudgetChart } from "@/components/BudgetChart";
 import { DisruptionPanel } from "@/components/DisruptionPanel";
-
-function DestinationStrip({ destinations }: { destinations: Destination[] }) {
-  if (!destinations.length) return null;
-  return (
-    <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-      {destinations.map((d) => (
-        <div key={d.name} className="rounded-2xl border border-line bg-white px-3 py-2">
-          <p className="text-sm font-medium text-ink">{d.name}</p>
-          {d.weather_summary && <p className="text-xs leading-snug text-muted">{d.weather_summary}</p>}
-        </div>
-      ))}
-    </div>
-  );
-}
+import { EditBox, type ChatTurn } from "@/components/EditBox";
+import { PlanResults } from "@/components/PlanResults";
+import { TripActions } from "@/components/TripActions";
+import { postJson, requestJson, type DisruptPayload, type QueuedRun, type TripStatus } from "@/lib/api";
+import { useAgentStream } from "@/lib/useAgentStream";
+import { AGENT_ORDER, STEP_LABELS, type StopEdit } from "@/lib/types";
 
 export default function PlanPage() {
-  const params = useParams<{ threadId: string }>();
-  const threadId = params.threadId;
-  const router = useRouter();
-  const { statuses, messages, latest, isStreaming, error, startPlan, revise, injectDisruption } = useAgentStream();
+  const { threadId } = useParams<{ threadId: string }>();
+  return <TripPage key={threadId} threadId={threadId} />;
+}
 
-  const [planData, setPlanData] = useState<AgentStepEvent | null>(null);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [turns, setTurns] = useState<ChatTurn[]>([]);
-  const [question, setQuestion] = useState<string | null>(null);
+function TripPage({ threadId }: { threadId: string }) {
+  const path = `/api/trips/${encodeURIComponent(threadId)}`;
+  const [status, setStatus] = useState<TripStatus | null>(null);
+  const [error, setError] = useState("");
   const [answer, setAnswer] = useState("");
-  const request = useRef("");
-  const handled = useRef<AgentStepEvent | null>(null);
+  const [lastMessage, setLastMessage] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const controller = useRef<AbortController | null>(null);
+
+  const refresh = useCallback(() => {
+    controller.current?.abort();
+    const active = new AbortController();
+    controller.current = active;
+    void requestJson<TripStatus>(path, { signal: active.signal })
+      .then((value) => {
+        if (active.signal.aborted) return;
+        setStatus(value);
+        setError("");
+      })
+      .catch((error: Error) => {
+        if (!active.signal.aborted) setError(error.message);
+      });
+  }, [path]);
 
   useEffect(() => {
-    if (!threadId) return;
-    const key = `odyssey:${threadId}:message`;
-    const pendingMessage = sessionStorage.getItem(key);
+    refresh();
+    return () => controller.current?.abort();
+  }, [refresh]);
 
-    const planningKey = `odyssey:${threadId}:planning`;
-    if (pendingMessage) {
-      sessionStorage.removeItem(key);
-      sessionStorage.setItem(planningKey, pendingMessage);
-      request.current = pendingMessage;
-      startPlan(pendingMessage, threadId);
-      return;
-    }
-    if (sessionStorage.getItem(planningKey)) {
-      return;
-    }
-    fetchItinerary(threadId)
-      .then((data) => setPlanData({ type: "done", ...data }))
-      .catch((e) => setLoadError(e.message));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threadId]);
-
-  // One reaction per finished run: a new plan, an edit, a question, or a request for missing info.
+  const job = status?.job;
+  const isRunning = job?.status === "running" || job?.status === "queued";
   useEffect(() => {
-    if (latest?.type !== "done" || handled.current === latest) return;
-    handled.current = latest;
-    sessionStorage.removeItem(`odyssey:${threadId}:planning`);
-    setLoadError(null);
+    if (!isRunning) return;
+    const timer = setInterval(refresh, 3500);
+    return () => clearInterval(timer);
+  }, [isRunning, refresh]);
 
-    if (latest.reply) {
-      if (planData?.itinerary) setTurns((t) => [...t, { role: "assistant", text: latest.reply as string }]);
-      else setQuestion(latest.reply);
-    }
-    if (latest.itinerary) {
-      setPlanData(latest);
-      setQuestion(null);
-      if (latest.summary) setTurns((t) => [...t, { role: "assistant", text: `${latest.summary}` }]);
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [latest]);
+  const progress = useAgentStream(threadId, job?.id ?? null, refresh);
+  const plan = status?.published ?? null;
+  const sightseeingDay = plan?.itinerary?.days.find((day) =>
+    day.items.filter((item) => item.kind !== "meal").length > 1
+  );
+  const suggestions = [
+    ...(sightseeingDay ? [`Make day ${sightseeingDay.day_number} lighter`] : []),
+    ...(plan?.budget?.selected_hotels?.length ? ["Find cheaper stays"] : []),
+    "What should I verify before travelling?",
+  ];
+  const busy = submitting || isRunning;
+  const result = job?.result;
+  const failure = job?.status === "failed" ? result?.message ?? "The run could not finish." : "";
+  const clarification = job?.status === "needs_input" ? result?.reply : null;
+  const turns: ChatTurn[] = [];
+  if (lastMessage) turns.push({ role: "user", text: lastMessage });
+  if (!busy && plan && (result?.reply || result?.summary)) {
+    turns.push({ role: "assistant", text: result.reply || result.summary || "" });
+  }
 
-  async function showSample() {
+  async function queue(endpoint: string, data?: unknown) {
+    if (busy) return false;
+    setSubmitting(true);
+    setError("");
     try {
-      router.push(`/plan/${await openSample()}`);
-    } catch {
-      /* the error above stays */
+      const run = await postJson<QueuedRun>(endpoint, data);
+      setStatus((previous) => previous && { ...previous, job: { id: run.job_id, status: "queued", result: null } });
+      refresh();
+      return true;
+    } catch (error) {
+      setError((error as Error).message);
+      return false;
+    } finally {
+      setSubmitting(false);
     }
   }
 
-  function handleSend(message: string) {
-    setTurns((t) => [...t, { role: "user", text: message }]);
-    revise(threadId, message);
+  async function cancel() {
+    setSubmitting(true);
+    try {
+      await postJson(`${path}/cancel`);
+      refresh();
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
   }
 
-  function handleAnswer(event: FormEvent) {
+  async function send(message: string) {
+    const accepted = await queue("/api/revise", { thread_id: threadId, message });
+    if (accepted) setLastMessage(message);
+    return accepted;
+  }
+
+  async function clarify(event: FormEvent) {
     event.preventDefault();
-    if (!answer.trim()) return;
-    request.current = `${request.current}. ${answer.trim()}`;
-    setAnswer("");
-    setQuestion(null);
-    sessionStorage.setItem(`odyssey:${threadId}:planning`, request.current);
-    startPlan(request.current, threadId);
+    if (answer.trim() && await queue("/api/plan", { thread_id: threadId, message: answer })) setAnswer("");
   }
-
-  const showResults = planData && planData.itinerary;
-  const rainyDays = (planData?.itinerary?.days ?? []).filter((d) => d.weather?.rainy);
 
   return (
     <div className="bg-wash">
-      <div className="border-b border-line bg-paper">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-6">
+      <header className="border-b border-line bg-paper">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <div>
-            <h1 className="font-display text-lg font-semibold text-ink">Your itinerary</h1>
-            <p className="text-sm text-muted">
-              {isStreaming ? "Working on it…" : showResults ? "Ready to review" : question ? "One quick question" : "Loading"}
+            <h1 className="font-display text-2xl font-semibold text-ink">Your itinerary</h1>
+            <p className="text-sm text-muted" role="status">
+              {busy ? "Planning in progress" : failure ? "Planning interrupted" : clarification ? "More information needed" : plan ? "Ready to review" : error ? "Trip unavailable" : "Loading"}
             </p>
           </div>
-          <Link href="/" className="text-sm font-medium text-brand-primary hover:underline">
-            New search
-          </Link>
+          <div className="flex flex-wrap items-center gap-4">
+            {isRunning && <button type="button" disabled={submitting} className="text-sm text-brand-clay hover:underline" onClick={cancel}>Cancel run</button>}
+            <Link href="/trips" className="text-sm font-medium text-brand-primary hover:underline">Saved trips</Link>
+          </div>
         </div>
-      </div>
-
-      <div className="mx-auto max-w-6xl gap-6 px-4 py-8 sm:px-6 lg:grid lg:grid-cols-[300px_1fr]">
-        <aside className="mb-6 lg:mb-0">
-          <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-muted">Progress</h2>
-          <AgentTimeline statuses={statuses} messages={messages} finished={Boolean(showResults) && !isStreaming} />
-
-          {(error || loadError) && (
-            <div className="mt-4 rounded-2xl border border-brand-clay/20 bg-[#f8eae6] p-3 text-sm text-brand-clay">
-              {error || loadError}
-              <button type="button" onClick={showSample} className="mt-2 block font-medium underline">
-                See a sample trip instead
-              </button>
-            </div>
+      </header>
+      <div className="mx-auto max-w-6xl gap-6 px-4 py-7 sm:px-6 lg:grid lg:grid-cols-[280px_minmax(0,1fr)]">
+        <aside className="mb-5 space-y-3 lg:mb-0">
+          {status && <TripActions threadId={threadId} revision={status.revision} plan={plan} busy={busy} onRestore={refresh} />}
+          {(job || plan) && (
+            <details key={job?.id ?? "saved"} open={isRunning || !job} className="rounded-2xl border border-line bg-paper p-3">
+              <summary className="cursor-pointer font-semibold text-ink">Planning progress</summary>
+              <div className="mt-3">
+                {job ? (
+                  <>
+                    {progress.unavailable && <p className="mb-2 text-sm text-muted">Some planning steps could not be loaded. Reopen the trip to try again.</p>}
+                    <AgentTimeline {...progress} />
+                  </>
+                ) : status?.sample ? (
+                  <>
+                    <p className="text-sm text-muted">This sample opens a saved itinerary. A live plan shows each step as it runs.</p>
+                    <ol aria-label="Planner stages" className="ml-5 mt-2 list-decimal space-y-1 text-sm text-ink">
+                      {AGENT_ORDER.map((agent) => <li key={agent}>{STEP_LABELS[agent]}</li>)}
+                    </ol>
+                  </>
+                ) : <p className="text-sm text-muted">This itinerary version has no linked planning run.</p>}
+              </div>
+            </details>
           )}
         </aside>
-
-        <section className="space-y-6">
-          {question && !isStreaming && (
-            <form onSubmit={handleAnswer} className="rounded-3xl border border-line bg-white p-6">
-              <p className="flex items-center gap-2 font-semibold text-ink">
-                <HelpCircle className="h-5 w-5 text-brand-primary" />
-                {question}
-              </p>
-              <div className="mt-4 flex gap-2">
-                <input
-                  value={answer}
-                  onChange={(e) => setAnswer(e.target.value)}
-                  autoFocus
-                  placeholder="e.g. Goa, in December"
-                  className="flex-1 rounded-full border border-line px-4 py-2.5 text-sm focus:border-brand-primary focus:outline-none"
-                />
-                <button
-                  type="submit"
-                  disabled={!answer.trim()}
-                  className="rounded-full bg-brand-accent px-5 py-2.5 text-sm font-medium text-white hover:bg-[#9A4B2E] disabled:opacity-40"
-                >
-                  Plan it
-                </button>
+        <section className="space-y-5">
+          {status?.sample && <p className="rounded-2xl bg-white p-4 text-sm text-muted">Historical sample itinerary. Its dates, forecasts, and prices reflect the original example.</p>}
+          {(error || failure) && (
+            <div className="rounded-2xl border border-brand-clay/30 bg-white p-4 text-sm text-brand-clay" role="alert">
+              <p>{error || failure}</p>
+              {failure && <button type="button" className="mt-2 font-semibold underline" disabled={busy} onClick={() => queue(`${path}/retry`)}>Retry this run</button>}
+              {!status && <button type="button" className="mt-2 font-semibold underline" onClick={refresh}>Reload trip</button>}
+            </div>
+          )}
+          {clarification && !busy && (
+            <form onSubmit={clarify} className="rounded-2xl border border-line bg-white p-5">
+              <label htmlFor="trip-answer" className="block font-semibold text-ink">{clarification}</label>
+              <div className="mt-3 flex flex-wrap gap-2">
+                <input id="trip-answer" value={answer} onChange={(event) => setAnswer(event.target.value)} maxLength={2000}
+                  className="min-w-0 flex-1 rounded-full border border-line px-4 py-2 text-sm" />
+                <button type="submit" disabled={!answer.trim()} className="rounded-full bg-brand-primary px-4 py-2 text-sm text-white disabled:opacity-50">Continue planning</button>
               </div>
             </form>
           )}
-
-          {!showResults && !question && !isStreaming && !loadError && (
-            <div className="rounded-3xl border border-dashed border-line bg-white p-10 text-center text-muted">
-              Waiting to start planning…
+          {!plan && busy && (
+            <div className="rounded-2xl border border-line bg-white p-8 text-center">
+              <p className="font-semibold text-ink">Putting your trip together</p>
+              <p className="mt-1 text-sm text-muted">You can leave this page and reopen the same run from Saved trips.</p>
             </div>
           )}
-
-          {!showResults && isStreaming && (
-            <div className="rounded-3xl border border-line bg-white p-10 text-center">
-              <p className="font-medium text-ink">Putting the trip together</p>
-              <p className="mt-1 text-sm text-muted">Destinations, route, budget, and schedule.</p>
-            </div>
-          )}
-
-          {showResults && (
+          {plan && (
             <>
-              {!!planData?.assumptions?.length && (
-                <div className="flex gap-3 rounded-2xl border border-line bg-white px-4 py-3 text-sm text-muted">
-                  <Info className="mt-0.5 h-4 w-4 shrink-0 text-brand-primary" />
-                  <p>We assumed {planData.assumptions.join(", ")}. Tell us below to change any of these.</p>
-                </div>
-              )}
-
-              {planData?.valid === false && (
-                <div className="rounded-2xl border border-brand-accent/30 bg-wash px-4 py-3 text-sm text-ink">
-                  This is a best-effort plan — a few constraints could not be fully resolved.{" "}
-                  {planData.issues?.map((i) => i.message).join("; ")}
-                </div>
-              )}
-
-              {rainyDays.length > 0 && (
-                <div className="flex gap-3 rounded-2xl border border-line bg-white px-4 py-3 text-sm text-muted">
-                  <CloudRain className="mt-0.5 h-4 w-4 shrink-0 text-brand-primary" />
-                  <p>
-                    Rain is likely on {rainyDays.map((d) => `day ${d.day_number} (${d.destination})`).join(", ")}
-                    {rainyDays.some((d) => d.weather?.source !== "forecast") ? " — based on last year's weather for these dates" : ""}. Indoor
-                    sights are scheduled first on those days; pack a raincoat.
-                  </p>
-                </div>
-              )}
-
-              <DestinationStrip destinations={planData!.selected_destinations || []} />
-
-              <MapView destinations={planData!.selected_destinations || []} route={planData!.route || null} />
-
-              <EditBox turns={turns} disabled={isStreaming} onSend={handleSend} />
-
-              <ItineraryView itinerary={planData!.itinerary!} hotels={planData!.budget?.selected_hotels || []} />
-              {planData!.budget && <BudgetChart budget={planData!.budget} />}
-
-              <DisruptionPanel
-                threadId={threadId}
-                destinations={planData!.selected_destinations || []}
-                budgetCeiling={planData!.budget?.ceiling_inr ?? 0}
-                onInject={injectDisruption}
-                disabled={isStreaming}
-              />
+              {plan.editable === false
+                ? <p className="rounded-2xl bg-white p-4 text-sm text-muted">This older trip was recovered for viewing and export. Start a new trip to make edits.</p>
+                : <EditBox turns={turns} suggestions={suggestions} disabled={busy} onSend={send} />}
+              <PlanResults plan={plan} tripId={threadId} busy={busy}
+                editStop={plan.editable === false ? undefined : (edit: StopEdit) => queue(`${path}/stops`, edit)} />
+              {plan.editable !== false && <DisruptionPanel threadId={threadId} destinations={plan.selected_destinations ?? []} budgetCeiling={plan.budget?.ceiling_inr ?? 0}
+                onInject={(payload: DisruptPayload) => { void queue("/api/disrupt", payload); }} disabled={busy} />}
             </>
           )}
         </section>

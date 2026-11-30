@@ -1,13 +1,21 @@
-const BACKEND = process.env.API_BASE_URL || process.env.NEXT_PUBLIC_API_BASE_URL || "http://localhost:8000";
+import { fileURLToPath } from "node:url";
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
-  // The browser only ever talks to this server; Next forwards /api/* to the backend. That keeps every call
-  // same-origin, so it does not matter whether the app is opened as localhost, 127.0.0.1 or a LAN address
-  // (a direct browser call to :8000 is blocked by CORS on any origin the backend does not list).
-  // The live event stream is app/api/stream/route.ts, a real route, which takes precedence over this rewrite.
-  async rewrites() {
-    return [{ source: "/api/:path*", destination: `${BACKEND}/api/:path*` }];
+  poweredByHeader: false,
+  agentRules: false,
+  output: "standalone",
+  turbopack: { root: fileURLToPath(new URL(".", import.meta.url)) },
+  async headers() {
+    return [{
+      source: "/:path*",
+      headers: [
+        { key: "Referrer-Policy", value: "strict-origin" },
+        { key: "X-Content-Type-Options", value: "nosniff" },
+        { key: "X-Frame-Options", value: "DENY" },
+        { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+      ],
+    }];
   },
 };
 

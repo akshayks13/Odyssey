@@ -9,16 +9,16 @@ export interface ChatTurn {
   text: string;
 }
 
-const SUGGESTIONS = ["Make day 2 lighter", "Cheaper hotels", "Add another city", "Why these cities?"];
-
 export function EditBox({
   turns,
+  suggestions,
   disabled,
   onSend,
 }: {
   turns: ChatTurn[];
+  suggestions: string[];
   disabled: boolean;
-  onSend: (message: string) => void;
+  onSend: (message: string) => Promise<boolean>;
 }) {
   const [text, setText] = useState("");
   const endRef = useRef<HTMLDivElement>(null);
@@ -27,21 +27,19 @@ export function EditBox({
     endRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [turns.length]);
 
-  function submit(event?: FormEvent) {
+  async function submit(event?: FormEvent) {
     event?.preventDefault();
     const value = text.trim();
     if (!value || disabled) return;
-    onSend(value);
-    setText("");
+    if (await onSend(value)) setText("");
   }
 
   return (
     <div className="rounded-3xl border border-line bg-white p-5">
       <h3 className="flex items-center gap-2 font-semibold text-ink">
         <MessageSquare className="h-4 w-4 text-brand-primary" />
-        Change anything
+        Ask about this trip
       </h3>
-      <p className="mt-1 text-sm text-muted">Say what you want. Only the parts that need to change are rebuilt.</p>
 
       {turns.length > 0 && (
         <div className="mt-4 max-h-64 space-y-3 overflow-y-auto pr-1">
@@ -66,11 +64,13 @@ export function EditBox({
           value={text}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault();
               submit();
             }
           }}
+          aria-label="Ask a question or describe a trip change"
+          maxLength={2000}
           rows={2}
           disabled={disabled}
           placeholder={disabled ? "Working on it…" : "e.g. day 3 is too packed, or swap one city for another"}
@@ -87,7 +87,7 @@ export function EditBox({
       </form>
 
       <div className="mt-3 flex flex-wrap gap-2">
-        {SUGGESTIONS.map((s) => (
+        {suggestions.map((s) => (
           <button
             key={s}
             type="button"

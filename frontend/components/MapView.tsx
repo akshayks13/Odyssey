@@ -2,9 +2,15 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import "maplibre-gl/dist/maplibre-gl.css";
-import { Coordinates, Destination, Route, RouteLeg } from "@/lib/types";
+import type { Coordinates, Destination, Route } from "@/lib/types";
 
-// OpenStreetMap tiles: no account or key.
+export interface MapStop {
+  id: string;
+  name: string;
+  day: number;
+  coordinates: Coordinates;
+}
+
 const OSM_STYLE = {
   version: 8 as const,
   sources: {
@@ -13,201 +19,157 @@ const OSM_STYLE = {
       tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
       maxzoom: 19,
-      attribution: "© OpenStreetMap contributors",
+      attribution: '<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">© OpenStreetMap contributors</a>',
     },
   },
   layers: [{ id: "osm", type: "raster" as const, source: "osm" }],
 };
 
-interface Stop {
-  name: string;
-  coordinates: Coordinates;
-  kind: "origin" | "stop";
-}
+export function MapView({ destinations, route, stops, selectedId, onSelect, filter, dayView }: {
+  destinations: Destination[];
+  route: Route | null;
+  stops: MapStop[];
+  selectedId: string | null;
+  onSelect: (stop: MapStop) => void;
+  filter: React.ReactNode;
+  dayView: boolean;
+}) {
+  const { points, legs, lines } = useMemo(() => {
+    const known = new Map<string, Coordinates>(destinations.map((city) => [city.name, city.coordinates]));
+    const legs = [...(route?.legs ?? []), ...(route?.return_leg ? [route.return_leg] : [])];
+    for (const leg of legs) {
+      if (leg.origin_coordinates) known.set(leg.origin, leg.origin_coordinates);
+      if (leg.destination_coordinates) known.set(leg.destination, leg.destination_coordinates);
+    }
+    const points = Array.from(known, ([name, coordinates]) => ({ name, position: [coordinates.lng, coordinates.lat] as [number, number] }));
+    const lines = legs.flatMap((leg) => {
+      const a = known.get(leg.origin);
+      const b = known.get(leg.destination);
+      return leg.available && a && b ? [[[a.lng, a.lat], [b.lng, b.lat]]] : [];
+    });
+    return { points, legs, lines };
+  }, [destinations, route]);
 
-function journeyStops(destinations: Destination[], route: Route | null): { names: string[]; legs: RouteLeg[] } {
-  const legs = route?.legs || [];
-  if (legs.length) {
-    const names = [legs[0].origin, ...legs.map((leg) => leg.destination)];
-    return { names, legs };
-  }
-  if (route?.ordered_destinations?.length) {
-    return { names: route.ordered_destinations, legs: [] };
-  }
-  return { names: destinations.map((d) => d.name), legs: [] };
-}
-
-function coordLookup(destinations: Destination[]): Record<string, Coordinates> {
-  const out: Record<string, Coordinates> = {};
-  for (const d of destinations) {
-    out[d.name.toLowerCase()] = d.coordinates;
-  }
-  return out;
-}
-
-/** Look a stop up by name, narrowed by the trip's own region so "Springfield" lands in the right country. */
-async function geocodeName(name: string, region: string): Promise<Coordinates | null> {
-  const query = region && !name.toLowerCase().includes(region.toLowerCase()) ? `${name}, ${region}` : name;
-  try {
-    const res = await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(query)}`);
-    if (!res.ok) return null;
-    const hit = (await res.json())?.[0];
-    return hit ? { lat: parseFloat(hit.lat), lng: parseFloat(hit.lon) } : null;
-  } catch {
-    return null;
-  }
-}
-
-function hopLabel(leg: RouteLeg | undefined): string {
-  if (!leg) return "→";
-  const hours = leg.duration_hours ? `${leg.duration_hours.toFixed(1)}h` : "";
-  return [leg.mode, hours].filter(Boolean).join(" · ") + " →";
-}
-
-export function MapView({ destinations, route }: { destinations: Destination[]; route: Route | null }) {
-  const containerRef = useRef<HTMLDivElement>(null);
-  const mapRef = useRef<import("maplibre-gl").Map | null>(null);
-  const [mapError, setMapError] = useState(false);
-  const [stops, setStops] = useState<Stop[]>([]);
-
-  const { names, legs } = useMemo(() => journeyStops(destinations, route), [destinations, route]);
+  const container = useRef<HTMLDivElement>(null);
+  const stopMarkers = useRef(new Map<string, import("maplibre-gl").Marker>());
+  const [loaded, setLoaded] = useState<{ map: import("maplibre-gl").Map; library: typeof import("maplibre-gl") } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const hasMap = points.length > 0 && !failed;
 
   useEffect(() => {
+    if (!hasMap) return;
     let cancelled = false;
-    const known = coordLookup(destinations);
-    // The trip's own region ("Tuscany, Italy"), so a stop we have no coordinates for is not searched worldwide.
-    const region = destinations.find((d) => d.region)?.region ?? "";
-
-    (async () => {
-      const resolved: Stop[] = [];
-      for (let i = 0; i < names.length; i++) {
-        const name = names[i];
-        const coords = known[name.toLowerCase()] || (await geocodeName(name, region));
-        if (!coords) continue;
-        const isOrigin =
-          i === 0 && !destinations.some((d) => d.name.toLowerCase() === name.toLowerCase());
-        resolved.push({
-          name,
-          coordinates: coords,
-          kind: isOrigin ? "origin" : "stop",
-        });
-      }
-      if (!cancelled) setStops(resolved);
-    })();
-
+    let map: import("maplibre-gl").Map | undefined;
+    void import("maplibre-gl").then((library) => {
+      if (cancelled || !container.current) return;
+      library.setWorkerUrl(new URL("maplibre-gl/dist/maplibre-gl-worker.mjs", import.meta.url).href);
+      const created = new library.Map({
+        container: container.current, style: OSM_STYLE,
+        center: [0, 0], zoom: 2, scrollZoom: false,
+      });
+      map = created;
+      created.once("styledata", () => {
+        if (!cancelled) setLoaded({ map: created, library });
+      });
+    }).catch(() => {
+      if (!cancelled) setFailed(true);
+    });
     return () => {
       cancelled = true;
+      map?.remove();
     };
-  }, [names, destinations, legs.length]);
+  }, [hasMap]);
 
   useEffect(() => {
-    if (!containerRef.current || stops.length === 0) return;
-
-    let cancelled = false;
-
-    import("maplibre-gl")
-      .then((maplibregl) => {
-        if (cancelled || !containerRef.current) return;
-        const map = new maplibregl.Map({
-          container: containerRef.current,
-          style: OSM_STYLE,
-          center: [stops[0].coordinates.lng, stops[0].coordinates.lat],
-          zoom: stops.length === 1 ? 8 : 6,
-        });
-        mapRef.current = map;
-
-        map.on("load", () => {
-          let stopNumber = 0;
-          stops.forEach((stop) => {
-            const el = document.createElement("div");
-            const isOrigin = stop.kind === "origin";
-            if (!isOrigin) stopNumber += 1;
-            el.className = isOrigin
-              ? "flex h-7 w-7 items-center justify-center rounded-full border-2 border-[#1E5C55] bg-white text-[10px] font-bold text-[#1E5C55]"
-              : "flex h-7 w-7 items-center justify-center rounded-full bg-[#1E5C55] text-xs font-bold text-white";
-            el.textContent = isOrigin ? "A" : String(stopNumber);
-            new maplibregl.Marker({ element: el })
-              .setLngLat([stop.coordinates.lng, stop.coordinates.lat])
-              .setPopup(
-                new maplibregl.Popup({ offset: 16 }).setText(isOrigin ? `From ${stop.name}` : stop.name)
-              )
-              .addTo(map);
-          });
-
-          if (stops.length > 1) {
-            const lineCoords = stops.map((s) => [s.coordinates.lng, s.coordinates.lat]);
-            map.addSource("route", {
-              type: "geojson",
-              data: { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: lineCoords } },
-            });
-            map.addLayer({
-              id: "route-line",
-              type: "line",
-              source: "route",
-              paint: { "line-color": "#1E5C55", "line-width": 3, "line-dasharray": [1, 1.5] },
-            });
-
-            const bounds = new maplibregl.LngLatBounds(lineCoords[0] as [number, number], lineCoords[0] as [number, number]);
-            lineCoords.forEach((c) => bounds.extend(c as [number, number]));
-            map.fitBounds(bounds, { padding: 56, maxZoom: 9 });
-          }
-        });
-
-        // Fall back to the list only if the map never came up. Once it has loaded, a tile that fails to
-        // arrive (a rate-limited or slow tile server) is a blank square, not a reason to throw the map away.
-        let ready = false;
-        map.on("load", () => {
-          ready = true;
-        });
-        map.on("error", () => {
-          if (!ready) setMapError(true);
-        });
-      })
-      .catch(() => setMapError(true));
+    if (!loaded || !points.length) return;
+    const { map, library } = loaded;
+    const markers = stopMarkers.current;
+    const cities: import("maplibre-gl").Marker[] = [];
+    const start: [number, number] = dayView && stops.length
+      ? [stops[0].coordinates.lng, stops[0].coordinates.lat]
+      : points[0].position;
+    const bounds = new library.LngLatBounds(start, start);
+    for (const point of points) {
+      if (!dayView) bounds.extend(point.position);
+      cities.push(new library.Marker({ color: "#1E5C55" }).setLngLat(point.position)
+        .setPopup(new library.Popup().setText(point.name)).addTo(map));
+    }
+    for (const stop of stops) {
+      const position: [number, number] = [stop.coordinates.lng, stop.coordinates.lat];
+      bounds.extend(position);
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "map-stop";
+      button.textContent = String(stop.day);
+      button.setAttribute("aria-label", `Day ${stop.day}, ${stop.name}`);
+      button.addEventListener("click", () => onSelect(stop));
+      const marker = new library.Marker({ element: button }).setLngLat(position)
+        .setPopup(new library.Popup({ closeButton: false, offset: 17 }).setText(stop.name)).addTo(map);
+      markers.set(stop.id, marker);
+    }
+    if (lines.length) {
+      map.addSource("trip", {
+        type: "geojson",
+        data: { type: "Feature", properties: {}, geometry: { type: "MultiLineString", coordinates: lines } },
+      });
+      map.addLayer({ id: "trip-outline", type: "line", source: "trip", paint: {
+        "line-color": "#1E5C55", "line-width": 3, "line-dasharray": [1, 1.5],
+      } });
+    }
+    if (points.length > 1 || stops.length) map.fitBounds(bounds, { padding: 45, maxZoom: 12, duration: 0 });
+    else map.jumpTo({ center: start, zoom: 9 });
 
     return () => {
-      cancelled = true;
-      mapRef.current?.remove();
-      mapRef.current = null;
+      cities.forEach((marker) => marker.remove());
+      markers.forEach((marker) => marker.remove());
+      markers.clear();
+      if (map.getLayer("trip-outline")) map.removeLayer("trip-outline");
+      if (map.getSource("trip")) map.removeSource("trip");
     };
-  }, [stops]);
+  }, [dayView, lines, loaded, onSelect, points, stops]);
 
-  const caption = names.length ? names.join(" → ") : "";
+  useEffect(() => {
+    if (!loaded) return;
+    for (const [id, marker] of stopMarkers.current) {
+      marker.getElement().setAttribute("aria-pressed", String(id === selectedId));
+      if (id !== selectedId && marker.getPopup().isOpen()) marker.togglePopup();
+    }
+    const marker = selectedId ? stopMarkers.current.get(selectedId) : undefined;
+    if (marker) {
+      loaded.map.jumpTo({ center: marker.getLngLat(), zoom: Math.max(11, loaded.map.getZoom()) });
+      if (!marker.getPopup().isOpen()) marker.togglePopup();
+    }
+  }, [dayView, lines, loaded, points, selectedId, stops]);
 
-  const strip = (
-    <div className="flex flex-wrap items-center gap-2">
-      {names.map((name, i) => (
-        <div key={`${name}-${i}`} className="flex items-center gap-2">
-          <div className="rounded-full border border-line bg-white px-3 py-1.5 text-sm font-medium text-ink">
-            {i === 0 && !destinations.some((d) => d.name.toLowerCase() === name.toLowerCase())
-              ? `From ${name}`
-              : name}
-          </div>
-          {i < names.length - 1 && (
-            <span className="text-xs uppercase text-grey-400">{hopLabel(legs[i])}</span>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-
-  if (mapError) {
-    return (
-      <div className="rounded-3xl border border-line bg-white p-4">
-        {strip}
-        <p className="mt-2 text-xs text-muted">The map could not load right now, so the route is shown as a list.</p>
-      </div>
-    );
-  }
-
+  if (!points.length && !legs.length) return null;
   return (
-    <div className="overflow-hidden rounded-3xl border border-line bg-white">
-      {caption && (
-        <div className="border-b border-line px-4 py-3">
-          {strip}
+    <section id="trip-map" className="overflow-hidden rounded-2xl border border-line bg-white">
+      <div className="border-b border-line p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-semibold text-ink">Trip map</h2>
+          {filter}
+        </div>
+        {legs.length ? (
+          <ul className="mt-2 space-y-1 text-sm text-muted">
+            {legs.map((leg, index) => (
+              <li key={`${leg.origin}-${leg.destination}-${index}`}>
+                {leg.origin} → {leg.destination} · {leg.available ? `${leg.mode}, about ${leg.duration_hours.toFixed(1)}h` : "route unavailable"}
+              </li>
+            ))}
+          </ul>
+        ) : <p className="mt-2 text-sm text-muted">{points.map((point) => point.name).join(", ")}</p>}
+        {hasMap && lines.length > 0 && <p className="mt-2 text-xs text-muted">Dashed lines connect stops approximately.</p>}
+      </div>
+      {hasMap ? <div ref={container} className="h-64 w-full sm:h-80" aria-label="Map of itinerary stops" /> :
+        <p className="p-4 text-sm text-muted">Map unavailable. The route details are listed above.</p>}
+      {stops.length > 0 && (
+        <div className="flex flex-wrap gap-2 border-t border-line p-3" aria-label="Stops on the map">
+          {stops.map((stop) => <button key={stop.id} type="button" aria-pressed={stop.id === selectedId}
+            onClick={() => onSelect(stop)} className="rounded-full border px-3 py-1.5 text-sm text-brand-primary aria-pressed:bg-selected">
+            {stop.name}
+          </button>)}
         </div>
       )}
-      <div ref={containerRef} className="h-72 w-full" />
-    </div>
+    </section>
   );
 }

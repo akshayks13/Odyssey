@@ -14,6 +14,7 @@ export interface Destination {
   tags: string[];
   weather_summary?: string | null;
   weather_risk: boolean;
+  source?: string;
 }
 
 export interface RouteLeg {
@@ -29,6 +30,9 @@ export interface RouteLeg {
   vehicle?: string | null;
   source?: string | null;
   reason?: string | null;
+  date?: string | null;
+  origin_coordinates?: Coordinates | null;
+  destination_coordinates?: Coordinates | null;
 }
 
 export interface Route {
@@ -68,6 +72,7 @@ export interface BudgetBreakdown {
   selected_hotels: Hotel[];
   line_items: BudgetLineItem[];
   tradeoff_suggestions: string[];
+  unpriced_items?: string[];
 }
 
 export interface ScheduledItem {
@@ -79,6 +84,27 @@ export interface ScheduledItem {
   category: string;
   kind?: "activity" | "meal";
   cost_inr?: number;
+  cost_known?: boolean;
+  opening_hours_known?: boolean;
+  source?: string;
+  coordinates?: Coordinates | null;
+  matches_interests?: string[];
+}
+
+export interface AlternativeActivity {
+  id: string;
+  name: string;
+  destination: string;
+  category: string;
+  cost_inr: number;
+  cost_known: boolean;
+}
+
+export interface StopEdit {
+  day: number;
+  activity_id: string;
+  replace_id?: string;
+  unpin?: boolean;
 }
 
 export interface DayWeather {
@@ -141,6 +167,7 @@ export interface AgentMeta {
 export interface AgentStepEvent {
   type: "init" | "step_start" | "step_complete" | "tool_result" | "message" | "custom" | "done" | "error";
   thread_id?: string;
+  editable?: boolean;
   agent?: string;
   tool?: string;
   message?: string;
@@ -155,6 +182,10 @@ export interface AgentStepEvent {
   iteration_count?: number;
   selected_destinations?: Destination[];
   accommodation_options?: Hotel[];
+  alternative_activities?: AlternativeActivity[];
+  pinned_activities?: Record<string, number>;
+  unscheduled_interests?: string[];
+  changes?: { added: string[]; removed: string[]; rescheduled: string[]; budget_delta_inr: number | null };
   trip?: TripInfo | null;
   assumptions?: string[];
   reply?: string | null;

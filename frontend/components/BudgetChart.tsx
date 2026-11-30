@@ -23,11 +23,17 @@ export function BudgetChart({ budget }: { budget: BudgetBreakdown }) {
   return (
     <div className="rounded-3xl border border-line bg-white p-5 shadow-sm">
       <div className="mb-3 flex items-center justify-between">
-        <h3 className="font-semibold text-ink">Budget</h3>
+        <h3 className="font-semibold text-ink">Estimated budget</h3>
         <span className={`text-sm font-medium ${overBudget ? "text-brand-clay" : "text-brand-sage"}`}>
           ₹{budget.total_inr.toLocaleString("en-IN")} / ₹{budget.ceiling_inr.toLocaleString("en-IN")}
         </span>
       </div>
+      {!!budget.unpriced_items?.length && (
+        <div className="mb-3 rounded-xl bg-wash p-3 text-sm text-muted">
+          <p className="font-medium text-ink">Subtotal excludes unknown costs</p>
+          <ul className="mt-1 list-inside list-disc">{budget.unpriced_items.map((item) => <li key={item}>{item}</li>)}</ul>
+        </div>
+      )}
       <ResponsiveContainer width="100%" height={220}>
         <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 4 }}>
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#eeeeee" />
