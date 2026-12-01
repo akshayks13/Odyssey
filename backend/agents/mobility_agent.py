@@ -22,8 +22,9 @@ import re
 from datetime import date, timedelta
 
 from algorithms.astar import astar_route_search, build_travel_graph
-from algorithms.planning import plan_stays
+from algorithms.planning import city_key, plan_stays
 from llm import agent_trace, get_llm, llm_decide
+from models.errors import PlanningError
 from models.schemas import Coordinates, DisruptionType, EditLocks, Route, RouteLeg, TransportMode
 from orchestration.state import TripState
 from tools.cost_calculator import ROAD_VEHICLES, calculate_route_cost, estimate_road_cost
@@ -89,8 +90,12 @@ def mobility_agent_node(state: TripState) -> dict:
     travel_date = spec.start_date if spec and spec.start_date else ""
     travellers = spec.travellers if spec else 1
     origin_city = (spec.origin_city or "").strip() if spec else ""
-    if origin_city.lower() in {n.lower() for n in names}:
+    if city_key(origin_city) in {city_key(n) for n in names}:
         origin_city = ""
+    end = next((name for name in names if city_key(name) == city_key(spec.end_city)), None) if spec and spec.end_city else None
+    if spec and spec.end_city and end is None:
+        raise PlanningError(f"Couldn’t use {spec.end_city} as the final stop.", "end_city_unavailable")
+    return_home = bool(origin_city and not end and (spec is None or spec.return_to_origin))
     coords = {city.name: city.coordinates for city in selected}
     if origin_city:
         geo = geocode_location.invoke({"place_name": origin_city})
@@ -121,23 +126,28 @@ def mobility_agent_node(state: TripState) -> dict:
     # 1. Visit order: weighted A* over Mapbox road times, from whichever start city is quickest overall.
     cap = spec.constraints.max_daily_travel_hours if spec else 4.0
     graph = build_travel_graph(names, lambda o, d: road_quote(o, d))
-    searches = [astar_route_search(graph, start, names, max_daily_travel_hours=cap) for start in names]
+    searches = [astar_route_search(graph, start, names, max_daily_travel_hours=cap, end=end)
+                for start in names if start != end or len(names) == 1]
 
     def route_objective(result: dict):
         order = result["order"]
-        home_legs = (road_quote(origin_city, order[0]), road_quote(order[-1], origin_city)) if origin_city else ()
+        home_legs = [road_quote(origin_city, order[0])] if origin_city else []
+        if return_home:
+            home_legs.append(road_quote(order[-1], origin_city))
         home_hours = sum(q["duration_hours"] if q.get("source") != "unavailable" else 999 for q in home_legs)
         return (-len(order), result["objective_hours"] + home_hours, result["total_time_hours"])
 
     search = min(searches, key=route_objective)
     order = search["order"]
+    if end and order[-1] != end:
+        raise PlanningError(f"Couldn’t reach {end} as the final stop on this route.", "end_city_unavailable")
 
     # 2. Every hop, with its road quote. The LLM chooses the mode for each.
     hops: list[tuple[str, str]] = []
     if origin_city:
         hops.append((origin_city, order[0]))
     hops += list(zip(order, order[1:]))
-    if origin_city:
+    if return_home:
         hops.append((order[-1], origin_city))
     road = {_pair(o, d): road_quote(o, d) for o, d in hops}
 
@@ -193,7 +203,7 @@ def mobility_agent_node(state: TripState) -> dict:
         for block in blocks:
             days[block.destination] = offset + 1
             offset += block.days
-        if origin_city:
+        if return_home:
             days[origin_city] = spec.duration_days if spec else 1
         return days
 
@@ -238,7 +248,7 @@ def mobility_agent_node(state: TripState) -> dict:
     if travel_days != start_days:
         legs = [leg if travel_days.get(d) == start_days.get(d) else make_leg(o, d, travel_days.get(d, 1))
                 for leg, (o, d) in zip(legs, hops)]
-    return_leg = legs.pop() if origin_city else None
+    return_leg = legs.pop() if return_home else None
 
     total = [*legs, *([return_leg] if return_leg else [])]
     route = Route(

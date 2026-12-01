@@ -24,7 +24,7 @@ Only a completed plan or edit publishes a revision. The itinerary, editable plan
 | --- | --- |
 | Trip Analyst | Interpret the request, identify missing destinations, and fill in explicitly reported assumptions. |
 | Destination Discovery | Rank places, apply exclusions, and obtain suggestions for each selected stop. |
-| Mobility | Find a stop order using weighted A*, account for arrival and return, and price estimated transport on each leg’s date. |
+| Mobility | Find a stop order using weighted A*, honor an explicit final city or one-way request, and price estimated transport on each leg’s date. |
 | Budget | Price rooms and nights, meals, local transport, and candidate activities. Keep unknown costs separate. |
 | Itinerary Architect | Allocate dated days, reserve travel windows, and schedule activities and meals with OR-Tools. A pinned activity is a required solver input. |
 | Critic | Check cost, routing, and schedule constraints. Send an unresolved issue back to a relevant specialist within a bounded number of passes. |

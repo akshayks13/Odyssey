@@ -115,6 +115,24 @@ def test_destination_keeps_named_cities_on_short_trip(planning_state):
     assert "Kochi" not in names
 
 
+def test_one_way_request_keeps_the_final_city_and_skips_the_return(planning_state, monkeypatch):
+    request = "Four days from Kochi, stay in Munnar, end in Thekkady, no return to Kochi."
+    _analyst_says(monkeypatch, {
+        "destination_region": "Kerala, India", "origin_city": "Kochi, India",
+        "end_city": "Thekkady", "duration_days": 4, "budget_inr": 40000,
+    })
+    spec = trip_analyst_node(initial_state(request))["trip_spec"]
+    assert spec.end_city == "Thekkady" and not spec.return_to_origin
+    state = {**planning_state, "trip_spec": spec}
+    routed = mobility_agent_node({**state, **destination_agent_node(state)})["route"]
+    assert routed.ordered_destinations == ["Munnar", "Thekkady"]
+    assert [(leg.origin, leg.destination) for leg in routed.legs] == [
+        ("Kochi, India", "Munnar"), ("Munnar", "Thekkady"),
+    ]
+    assert routed.return_leg is None
+    assert routed.total_cost_inr == sum(leg.cost_inr for leg in routed.legs)
+
+
 def _fly_state(trip_spec, travellers=2):
     from models.schemas import Coordinates, Destination
 

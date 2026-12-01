@@ -23,7 +23,7 @@ from datetime import date
 
 from langchain_core.tools import tool
 
-from algorithms.planning import PACE_CAPS, activity_is_excluded
+from algorithms.planning import PACE_CAPS, activity_is_excluded, city_key
 from llm import agent_trace, get_llm, llm_decide
 from models.errors import PlanningError
 from models.schemas import Disruption, DisruptionType, EditDirective, EditLocks, TripConstraints, TripSpec
@@ -36,8 +36,8 @@ ENTRY_ORDER = ["destination_agent", "mobility_agent", "budget_agent", "itinerary
 SYSTEM_PROMPT = """You are Odyssey's Edit Router. A traveller already has a plan and wants to change it. Read their message, look at the plan (CONTEXT and tools), and decide what changed and which agent should re-run. You never build or rewrite the plan.
 
 Choose route_to = the EARLIEST agent whose inputs the change touches:
-- destination_agent: which cities/sights are offered; interest weights (nature, food...); adding/removing a city; the arrival city or region.
-- mobility_agent: how they travel (road/rail/air) and what it costs; number of travellers; trip start date.
+- destination_agent: which cities/sights are offered; interest weights (nature, food...); adding/removing a city; the arrival city, final stop, or region.
+- mobility_agent: how they travel (road/rail/air) and what it costs; number of travellers; trip start date; whether to return to the origin.
 - budget_agent: hotels, trip length, budget.
 - itinerary_architect: the day-by-day schedule: pace, a packed day, free days, a later start, skipping a sight, moving a sight to another day.
 - critic_replanner: a real-world event (road closed, strike, storm) hit the plan.
@@ -47,6 +47,7 @@ Reply ONLY with JSON:
 {"intent": "modify" | "answer", "route_to": "<agent or answer>", "summary": "one short sentence",
  "reply": "for intent=answer: the answer from the plan, or ONE clarifying question",
  "spec_patch": {"duration_days": int, "budget_inr": number, "travellers": int, "start_date": "YYYY-MM-DD", "origin_city": str,
+                "end_city": str, "return_to_origin": bool,
                 "destination_region": str, "pace": "relaxed|moderate|packed", "preferences": {"nature|adventure|food|nightlife|relaxation|culture|shopping": 0..1}},
  "add_cities": [str], "remove_cities": [str],
  "lock_updates": {"preferred_mode": "road|rail|air", "hotel_prefs": {"<city lowercase or *>": "cheapest|best|<hotel name>"},
@@ -54,7 +55,7 @@ Reply ONLY with JSON:
                   "free_days": [int], "light_days": [int], "pace": "relaxed|moderate|packed", "day_start_hour": number},
  "disruptions": [{"type": "weather|closure|transport|budget_cut", "target": "<city>", "description": str, "new_budget_inr": number}]}
 
-Include only what the user changed; leave everything else out. Use names exactly as in CONTEXT or tool results (call find_in_plan / get_plan_day if unsure). To add a place not in the plan, check it exists with geocode_location. preferences are the new absolute weights (0-1). A disruption is a real-world event on a whole city; something they just don't want to do is a lock. Today's date is """
+Include only what the user changed; leave everything else out. Use end_city to finish in a named city away from the origin. Set return_to_origin to true to return home and clear the previous final stop. Use names exactly as in CONTEXT or tool results (call find_in_plan / get_plan_day if unsure). To add a place not in the plan, check it exists with geocode_location. preferences are the new absolute weights (0-1). A disruption is a real-world event on a whole city; something they just don't want to do is a lock. Today's date is """
 
 
 def _selected_names(state: TripState) -> list[str]:
@@ -92,6 +93,8 @@ def _context(state: TripState) -> dict:
         "trip": {
             "region": spec.destination_region,
             "origin": spec.origin_city,
+            "end_city": spec.end_city,
+            "return_to_origin": spec.return_to_origin and not spec.end_city,
             "days": spec.duration_days,
             "travellers": spec.travellers,
             "budget_inr": spec.budget_inr,
@@ -335,9 +338,16 @@ def _sanitize(d: EditDirective, state: TripState) -> tuple[EditDirective, list[s
             clean["start_date"] = str(patch["start_date"])
     except ValueError:
         pass
-    for key in ("origin_city", "destination_region"):
+    for key in ("origin_city", "destination_region", "end_city"):
         if isinstance(patch.get(key), str) and patch[key].strip():
             clean[key] = patch[key].strip()[:160]
+    if isinstance(patch.get("return_to_origin"), bool):
+        clean["return_to_origin"] = patch["return_to_origin"]
+    if "end_city" in clean:
+        at_origin = city_key(clean["end_city"]) == city_key(clean.get("origin_city", spec.origin_city))
+        if at_origin:
+            del clean["end_city"]
+        clean["return_to_origin"] = at_origin
     if isinstance(patch.get("pace"), str) and patch["pace"] in PACE_CAPS:
         lu.pace = lu.pace or patch["pace"]
     preferences = patch.get("preferences")
@@ -381,9 +391,11 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
 
     if "destination_region" in patch:
         new_region = patch["destination_region"]
-        if spec.constraints.fixed_base and spec.destination_region.casefold() != new_region.casefold():
-            spec.constraints.fixed_base = None
-            spec.constraints.max_destinations = TripConstraints().max_destinations
+        if spec.destination_region.casefold() != new_region.casefold():
+            spec.end_city = None
+            if spec.constraints.fixed_base:
+                spec.constraints.fixed_base = None
+                spec.constraints.max_destinations = TripConstraints().max_destinations
         spec.destination_region = new_region
         locks = _merge_locks(EditLocks(
             preferred_mode=locks.preferred_mode, pace=locks.pace, day_start_hour=locks.day_start_hour,
@@ -392,6 +404,14 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
     if "origin_city" in patch and patch["origin_city"] != spec.origin_city:
         spec.origin_city = patch["origin_city"]
         levels.append(0)
+    if patch.get("return_to_origin") is True and spec.end_city:
+        spec.end_city = None
+        levels.append(1)
+    if "end_city" in patch and patch["end_city"] != spec.end_city:
+        spec.end_city = patch["end_city"]
+        if not locks.pinned_cities and "destination_region" not in patch:
+            locks.pinned_cities = list(selected)
+        levels.append(0)
     if "preferences" in patch:
         spec.preferences = spec.preferences.model_copy(update=patch["preferences"])
         if not locks.pinned_cities:
@@ -399,7 +419,7 @@ def _apply(d: EditDirective, state: TripState) -> tuple[TripSpec, EditLocks, lis
         levels.append(0)
     # A longer trip needs more sights to fill it (and may take another city), a shorter one fewer, so the
     # length goes all the way back to Destination. Budget and group size do not change what there is to see.
-    for field, level in (("duration_days", 0), ("budget_inr", 2), ("travellers", 1), ("start_date", 0)):
+    for field, level in (("duration_days", 0), ("budget_inr", 2), ("travellers", 1), ("start_date", 0), ("return_to_origin", 1)):
         if field in patch and patch[field] != getattr(spec, field):
             setattr(spec, field, patch[field])
             if field == "start_date" and not locks.pinned_cities and "destination_region" not in patch:

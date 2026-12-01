@@ -23,6 +23,7 @@ from datetime import date, timedelta
 from langchain_core.tools import tool
 from pydantic import ValidationError
 
+from algorithms.planning import city_key
 from llm import MODEL_UNAVAILABLE, agent_trace, get_llm, llm_decide
 from models.errors import PlanningError
 from models.schemas import TripSpec
@@ -38,6 +39,8 @@ Reply ONLY with JSON:
 {"destination_region": "a geocode-able city or region, e.g. \\"Delhi, India\\", \\"Ooty, India\\", \\"Kerala, India\\"; \\"\\" if they did not say where",
  "clarifying_question": "ONE short question. Ask it when destination_region would be empty, and also when the place is fictional or not a real destination (a geocoder can still match a name to some real spot), or when an ordinary holiday there is impossible (Antarctica, the Moon). Then leave destination_region empty and say plainly why, offering a real alternative",
  "origin_city": "home/arrival city if they say they travel from somewhere, else null (it is how they arrive, not a stop)",
+ "end_city": "a named final stop away from the origin, only when explicitly requested, else null",
+ "return_to_origin": true unless they ask for a one-way trip, no return, or to finish in a different city,
  "duration_days": int, "travellers": int, "budget_inr": number,
  "start_date": "YYYY-MM-DD if they gave a date, else null",
  "interests": ["specific sights or experiences requested, e.g. tea estates or the Louvre"],
@@ -47,6 +50,7 @@ Reply ONLY with JSON:
  "assumed": ["duration", "travellers", "budget"]  (only the ones the user did NOT state and you filled in)}
 
 Use the place they asked for; never default it. "A couple" is 2 travellers, "family of 4" is 4, "with 3 friends" is 4.
+An origin is only the start of travel. For "from Delhi, stay in Agra, end in Jaipur, no return", set origin_city to Delhi, end_city to Jaipur and return_to_origin to false.
 Set fixed_base only if they explicitly require a single named city or town as their base for the whole trip.
 An ordinary destination or a region (e.g. "only in Kerala") does not set fixed_base.
 Give preferences weight 0.5 when they say nothing about a theme and 0.9 for what they stress.
@@ -87,6 +91,11 @@ def _finalize(spec: TripSpec) -> TripSpec:
         if "start_date" not in spec.needs_clarification:
             spec.needs_clarification.append("start_date")
     c = spec.constraints
+    if spec.end_city:
+        if city_key(spec.end_city) == city_key(spec.origin_city):
+            spec.end_city = None
+        else:
+            spec.return_to_origin = False
     fixed_base = (c.fixed_base or "").split(",")[0].strip() or None
     region_head = spec.destination_region.split(",")[0].strip()
     if not fixed_base and region_head:
@@ -122,6 +131,7 @@ def _llm_extract(raw_input: str) -> tuple[TripSpec | None, dict]:
     )
     if not decision or not (decision.get("destination_region") or decision.get("clarifying_question")):
         return None, decision
+    end_city = decision.get("end_city")
     try:
         duration = max(1, min(30, int(decision.get("duration_days") or 5)))
         spec = TripSpec.model_validate(
@@ -129,6 +139,8 @@ def _llm_extract(raw_input: str) -> tuple[TripSpec | None, dict]:
                 "destination_region": str(decision.get("destination_region") or "").strip(),
                 "clarifying_question": decision.get("clarifying_question") or None,
                 "origin_city": decision.get("origin_city") or None,
+                "end_city": (end_city.strip()[:160] or None) if isinstance(end_city, str) else None,
+                "return_to_origin": decision.get("return_to_origin") is not False,
                 "duration_days": duration,
                 "travellers": max(1, int(decision.get("travellers") or 1)),
                 "budget_inr": float(decision.get("budget_inr") or 40000),

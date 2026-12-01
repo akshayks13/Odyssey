@@ -49,6 +49,8 @@ class TripSpec(TravelModel):
     interests: list[str] = Field(default_factory=list, max_length=6)
     start_date: Optional[str] = None  # ISO date, optional
     origin_city: Optional[str] = None
+    end_city: str | None = Field(default=None, max_length=160)
+    return_to_origin: bool = True
     needs_clarification: list[str] = Field(default_factory=list)
     clarifying_question: Optional[str] = None  # set when the request cannot be planned yet
     raw_input: str = ""

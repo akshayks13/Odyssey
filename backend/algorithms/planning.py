@@ -11,6 +11,10 @@ PACE_HOURS = {"relaxed": (9.0, 18.0), "moderate": (8.0, 21.0), "packed": (7.0, 2
 TRAVEL_DAY_HOURS = 8.0  # a transfer this long uses up the whole day
 
 
+def city_key(name: str | None) -> str:
+    return (name or "").split(",", 1)[0].strip().casefold()
+
+
 def plan_stays(order: list[str], duration: int, inbound_hours: dict[str, float], activity_counts: dict[str, int]) -> list[StayBlock]:
     """Split `duration` days across the ordered cities.
 

@@ -66,6 +66,19 @@ def test_adding_a_city_reenters_at_destination(client, plan, scripted_llm):
     assert done["reran_from"] == "destination_agent" and city in done["route"]["ordered_destinations"]
 
 
+def test_prompt_can_change_a_saved_trips_final_stop(client, scripted_llm):
+    thread_id = client.post("/api/sample").json()["thread_id"]
+    before = client.get(f"/api/itinerary/{thread_id}").json()
+    scripted_llm([{
+        "intent": "modify", "route_to": "destination_agent", "summary": "Finish in Munnar",
+        "spec_patch": {"end_city": "Munnar"},
+    }])
+    done, _ = _revise(client, thread_id, "Finish the trip in Munnar instead.")
+    assert set(done["route"]["ordered_destinations"]) == set(before["route"]["ordered_destinations"])
+    assert done["itinerary"]["days"][-1]["destination"] == "Munnar"
+    assert done["route"]["return_leg"] is None
+
+
 def test_hotel_edit_reenters_at_budget(client, plan, scripted_llm):
     thread_id, first = plan
     scripted_llm([{"intent": "modify", "route_to": "budget_agent", "summary": "Nicer stays", "lock_updates": {"hotel_prefs": {"*": "best"}}}])

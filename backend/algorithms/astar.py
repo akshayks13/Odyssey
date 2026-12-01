@@ -50,9 +50,11 @@ def astar_route_search(
     must_visit: list[str],
     max_expansions: int = 4000,
     max_daily_travel_hours: float = 4.0,
+    *,
+    end: str | None = None,
 ) -> dict:
     """Find the travel-time-optimal order to visit all `must_visit` cities
-    starting from `start`.
+    starting from `start` and finishing at `end` when supplied.
 
     State is `(current_city, frozenset(visited), elapsed_hours_today)` so a
     hop that would exceed `max_daily_travel_hours` is either taken as an
@@ -128,6 +130,8 @@ def astar_route_search(
             break
 
         for neighbor in sorted(goal_set - visited):
+            if neighbor == end and len(visited) + 1 < len(goal_set):
+                continue
             if not graph.has_edge(current, neighbor):
                 continue
             edge = graph[current][neighbor]
@@ -164,7 +168,8 @@ def astar_route_search(
         current = path[-1]
         g, cost, dist = best_partial["g"], best_partial["cost"], best_partial["dist"]
         hours = best_partial["hours"]
-        while reachable := sorted(node for node in goal_set - visited if graph.has_edge(current, node)):
+        while reachable := sorted(node for node in goal_set - visited if graph.has_edge(current, node)
+                                  and (node != end or len(visited) + 1 == len(goal_set))):
             remaining = min(reachable, key=lambda node: graph[current][node]["time"])
             edge = graph[current][remaining]
             hop = edge["time"]
