@@ -73,14 +73,21 @@ class Share(Base):
     expires_at = Column(Float, nullable=False)
 
 
+class EditPreview(Base):
+    __tablename__ = "trip_edit_previews"
+
+    job_id = Column(ForeignKey("trip_jobs.id", ondelete="CASCADE"), primary_key=True)
+    state_blob = Column(LargeBinary, nullable=False)
+
+
 def init_storage() -> None:
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         version = connection.exec_driver_sql("PRAGMA user_version").scalar_one()
-        if version == 0:
+        if version in (0, 1):
             Base.metadata.create_all(connection)
-            connection.exec_driver_sql("PRAGMA user_version=1")
-        elif version != 1:
+            connection.exec_driver_sql("PRAGMA user_version=2")
+        elif version != 2:
             raise RuntimeError(f"Unsupported Odyssey database schema {version}")
 
 
@@ -192,7 +199,10 @@ def finish_job(job: Job, payload: dict, blob: bytes | None = None) -> None:
             _complete(session, live, "failed", {"type": "error", "message": "The trip changed during this run.", "code": "revision_conflict"})
             return
         if blob is not None:
-            publish(session, trip, payload, blob)
+            if live.kind == "preview":
+                session.add(EditPreview(job_id=job.id, state_blob=blob))
+            else:
+                publish(session, trip, payload, blob)
         status = "needs_input" if payload.get("itinerary") is None and payload.get("reply") else "completed"
         _complete(session, live, status, payload)
 

@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import APIRouter, Header, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, FiniteFloat, StringConstraints, model_validator
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from agents.edit_router import stop_edit
@@ -22,10 +22,11 @@ from models.schemas import DisruptionType
 from orchestration.state import initial_state
 from services.itinerary_service import decode_state, encode_state, engine, load_itinerary, load_state, sample_plan
 from services.job_store import (
-    ACTIVE, Job, Revision, Share, Trip, cancel_job, delete_trip, job_counts, latest_job, owned_trip,
+    ACTIVE, EditPreview, Job, Revision, Share, Trip, cancel_job, delete_trip, job_counts, latest_job, owned_trip,
     publish, queue_job, write_session,
 )
 from services.legacy import redeem_code
+from services.manual_edit import ManualEdit
 from services.planning_worker import start_worker
 
 router = APIRouter(prefix="/api")
@@ -218,6 +219,38 @@ def revise_stop(thread_id: str, req: StopEditRequest, request: Request):
     return _queued(trip, job)
 
 
+@router.post("/trips/{thread_id}/edit-preview")
+def queue_edit_preview(thread_id: str, req: ManualEdit, request: Request):
+    with write_session() as session:
+        trip = _trip(session, thread_id, request)
+        _no_active_job(session, trip.id)
+        if trip.revision != req.revision:
+            raise HTTPException(409, "This trip has changed. Refresh it before editing again.")
+        _available_slot(session, trip.owner)
+        session.execute(delete(EditPreview).where(EditPreview.job_id.in_(
+            select(Job.id).where(Job.trip_id == trip.id)
+        )))
+        job = queue_job(session, trip, "preview", req.model_dump(mode="json"))
+    return _queued(trip, job)
+
+
+@router.post("/trips/{thread_id}/edit-preview/{job_id}/apply")
+@router.delete("/trips/{thread_id}/edit-preview/{job_id}", status_code=204)
+def finish_edit_preview(thread_id: str, job_id: str, request: Request):
+    with write_session() as session:
+        trip = _trip(session, thread_id, request)
+        job = _no_active_job(session, trip.id)
+        if job is None or job.id != job_id or job.kind != "preview" or job.base_revision != trip.revision:
+            raise HTTPException(409, "This preview is out of date. Preview the change again.")
+        preview = session.get(EditPreview, job_id)
+        if preview is None or job.status != "completed":
+            raise HTTPException(409, "There is no completed preview to apply.")
+        if request.method == "POST":
+            publish(session, trip, json.loads(job.result_json), preview.state_blob)
+        session.delete(preview)
+    return {"revision": trip.revision} if request.method == "POST" else None
+
+
 @router.post("/disrupt")
 def inject_disruption(req: DisruptRequest, request: Request):
     with write_session() as session:
@@ -321,10 +354,15 @@ def trip_status(thread_id: str, request: Request):
         # edit may still carry a reply for browser reloads.
         if job and trip.revision > job.base_revision + (job.status == "completed"):
             job = None
+        if job and job.kind == "preview" and (
+            job.base_revision != trip.revision or (job.status == "completed" and session.get(EditPreview, job.id) is None)
+        ):
+            job = None
         return {
             "revision": trip.revision, "sample": bool(trip.sample),
             "published": load_itinerary(trip.id) if trip.revision else None,
-            "job": {"id": job.id, "status": job.status, "result": json.loads(job.result_json) if job.result_json else None} if job else None,
+            "job": {"id": job.id, "kind": job.kind, "status": job.status,
+                    "result": json.loads(job.result_json) if job.result_json else None} if job else None,
         }
 
 

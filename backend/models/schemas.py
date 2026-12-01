@@ -188,6 +188,7 @@ class ScheduledItem(TravelModel):
     source: str = ""
     coordinates: Coordinates | None = None
     matches_interests: list[str] = Field(default_factory=list)
+    travel_minutes: int | None = None
 
 
 class StayBlock(TravelModel):

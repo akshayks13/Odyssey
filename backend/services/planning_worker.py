@@ -16,6 +16,7 @@ from orchestration.graph import build_graph
 from orchestration.state import initial_state
 from services.itinerary_service import encode_state, load_state
 from services.job_store import Job, claim_job, finish_job, heartbeat, record_event
+from services.manual_edit import ManualEdit, preview_schedule
 
 logger = logging.getLogger(__name__)
 _guard = threading.Lock()
@@ -54,6 +55,16 @@ def _job_input(job: Job) -> tuple[dict, str | None]:
 
 
 async def _run_graph(job: Job) -> tuple[dict, bytes | None]:
+    if job.kind == "preview":
+        state = load_state(job.trip_id)
+        if not state or not state.get("final_itinerary"):
+            raise PlanningError("This trip has no editable itinerary.", "trip_state_unavailable")
+        record_event(job, {"type": "step_start", "agent": "itinerary_architect"})
+        values = await asyncio.to_thread(preview_schedule, state, ManualEdit.model_validate_json(job.input_json))
+        record_event(job, {"type": "step_complete", "agent": "itinerary_architect", "message": "Previewed the changed days and checked the schedule."})
+        payload = {"type": "done", **serialize_final_state(values)}
+        return _publishable_result(job, values, payload, state["final_itinerary"], state.get("budget_breakdown"))
+
     graph = build_graph()
     config = {"configurable": {"thread_id": job.id}, "run_name": f"odyssey:{job.id[:8]}"}
     state, after_node = _job_input(job)
@@ -81,6 +92,10 @@ async def _run_graph(job: Job) -> tuple[dict, bytes | None]:
 
     values = (await graph.aget_state(config)).values
     payload = {"type": "done", **serialize_final_state(values)}
+    return _publishable_result(job, values, payload, previous, previous_budget)
+
+
+def _publishable_result(job, values, payload, previous, previous_budget) -> tuple[dict, bytes | None]:
     directive = values.get("edit_directive")
     is_answer = job.kind == "revise" and (directive is None or directive.intent == "answer")
     if payload["itinerary"] is None or is_answer:

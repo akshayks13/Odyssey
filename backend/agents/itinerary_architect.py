@@ -70,7 +70,9 @@ def _pinned_day(act_name: str, locks: EditLocks) -> int | None:
     return locks.pinned_activities.get(act_name)
 
 
-def itinerary_architect_node(state: TripState) -> dict:
+def itinerary_architect_node(
+    state: TripState, *, manual_days: dict[int, list[str]] | None = None, flexible_stop: str | None = None,
+) -> dict:
     spec = state["trip_spec"]
     route = state.get("route")
     activities_by_dest = state.get("candidate_activities", {})
@@ -108,6 +110,8 @@ def itinerary_architect_node(state: TripState) -> dict:
     start_date = date.fromisoformat(spec.start_date) if spec.start_date else None
     activity_costs = {a.id: a.cost_inr for acts in activities_by_dest.values() for a in acts}
     covered_interests: set[str] = set()
+    previous = state.get("final_itinerary")
+    previous_days = {day.day_number: day for day in previous.days} if manual_days is not None and previous else {}
 
     itinerary_days: list[ItineraryDay] = []
     day_number = 1
@@ -126,11 +130,24 @@ def itinerary_architect_node(state: TripState) -> dict:
         depot = dest_coords.get(dest_name)
         inbound = leg_by_destination.get(dest_name)
         block_start = (start_date + timedelta(days=day_number - 1)).isoformat() if start_date else ""
-        weather_by_date = {r["date"]: r for r in trip_weather(dest_name, block_start, block.days)["days"]} if start_date else {}
+        weather_by_date = (
+            {r["date"]: r for r in trip_weather(dest_name, block_start, block.days)["days"]}
+            if start_date and manual_days is None else {}
+        )
 
         for day_in_block in range(block.days):
             if day_number > spec.duration_days:
                 break
+            existing = previous_days.get(day_number)
+            requested = manual_days.get(day_number) if manual_days is not None else None
+            if existing and requested is None:
+                itinerary_days.append(existing)
+                used = {item.activity_id for item in existing.items if item.kind == "activity"}
+                preference_scores_used.extend(a["preference_score"] for a in pool if a["id"] in used)
+                quality_scores_used.extend(a["rating"] / 5.0 for a in pool if a["id"] in used)
+                pool = [a for a in pool if a["id"] not in used]
+                day_number += 1
+                continue
             today_weather = weather_by_date.get((start_date + timedelta(days=day_number - 1)).isoformat()) if start_date else None
             first_here = day_in_block == 0
             is_last_day = day_number >= spec.duration_days
@@ -160,7 +177,10 @@ def itinerary_architect_node(state: TripState) -> dict:
                 kind, note = "leisure", "Free day, as you asked."
 
             items: list[ScheduledItem] = []
+            if requested and kind != "sightseeing":
+                raise PlanningError(f"Day {day_number} has no available sightseeing window.", "manual_day_unavailable")
             if kind == "sightseeing":
+                ordered = [activity_id for activity_id in (requested or []) if activity_id != flexible_stop]
                 cap = 1 if day_number in locks.light_days else per_day_cap
                 pinned_today = [a for a in pool if a["name"].casefold() not in closures and _pinned_day(a["name"], locks) == day_number]
                 waiting = [a for a in pool if a["name"].casefold() not in closures and _pinned_day(a["name"], locks) is None]
@@ -170,6 +190,12 @@ def itinerary_architect_node(state: TripState) -> dict:
                     waiting.sort(key=lambda a: (a.get("preference_score") or 0) * (0.4 if a.get("category") in OUTDOOR else 1.0), reverse=True)
                     note = " · ".join(x for x in (note, "Simulated rain · indoor sights prioritized." if rain_simulation else "Forecast rain · indoor sights prioritized.") if x)
                 waiting.sort(key=lambda a: len(set(a["matches_interests"]) - covered_interests), reverse=True)
+                if requested is not None:
+                    available = {a["id"]: a for a in pool if a["name"].casefold() not in closures}
+                    if any(activity_id not in available for activity_id in requested):
+                        raise PlanningError(f"A stop is unavailable on day {day_number}.", "manual_stop_unavailable")
+                    pinned_today = [available[activity_id] for activity_id in requested]
+                    waiting = []
 
                 def solve(candidates: list[dict]) -> dict:
                     result = solve_day_schedule(
@@ -180,12 +206,19 @@ def itinerary_architect_node(state: TripState) -> dict:
                         include_meals=True,
                         max_time_in_seconds=0.35,
                         **({"required_ids": {a["id"] for a in pinned_today}} if pinned_today else {}),
+                        **({"ordered_ids": ordered} if ordered else {}),
                     )
                     solver_runs.append(result["status"])
                     return result
 
                 candidates = pinned_today + waiting[: max(0, cap - len(pinned_today))]
                 result = solve(candidates)
+                if requested and (set(result["selected_ids"]) != set(requested)
+                                  or [stop for stop in result["selected_ids"] if stop != flexible_stop] != ordered):
+                    raise PlanningError(
+                        f"The requested stops don’t fit on day {day_number}. Try another order or choose a different day.",
+                        "manual_schedule_conflict",
+                    )
                 for i in range(cap, min(len(waiting), 3 * cap + 3), cap):  # none fit the day's hours: the next best, still within the cap
                     if result["scheduled"]:
                         break
@@ -207,6 +240,7 @@ def itinerary_architect_node(state: TripState) -> dict:
                         source=by_id[s["id"]].get("source", ""),
                         coordinates=by_id[s["id"]].get("coordinates"),
                         matches_interests=by_id[s["id"]]["matches_interests"],
+                        travel_minutes=s.get("travel_minutes"),
                     )
                     for s in result["scheduled"]
                 ]
@@ -220,6 +254,7 @@ def itinerary_architect_node(state: TripState) -> dict:
                         end_hour=m["end_hour"],
                         category="meal",
                         kind="meal",
+                        travel_minutes=m.get("travel_minutes"),
                     )
                     for m in result["meals"]
                 ]
@@ -241,7 +276,7 @@ def itinerary_architect_node(state: TripState) -> dict:
                     date=(start_date + timedelta(days=day_number - 1)).isoformat() if start_date else None,
                     kind=kind,
                     note=note,
-                    weather=(
+                    weather=existing.weather if existing else (
                         DayWeather(
                             summary=f"{today_weather['condition']}, {today_weather['tmin']:.0f}–{today_weather['tmax']:.0f}°C"
                             if today_weather["tmin"] is not None and today_weather["tmax"] is not None else today_weather["condition"],

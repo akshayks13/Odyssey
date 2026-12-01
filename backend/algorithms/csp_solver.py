@@ -30,6 +30,7 @@ def solve_day_schedule(
     include_meals: bool = True,
     max_time_in_seconds: float = 0.4,
     required_ids: set[str] | None = None,
+    ordered_ids: list[str] | None = None,
 ) -> dict:
     """Vehicle Routing with Time Windows for a single day / single vehicle.
 
@@ -65,7 +66,7 @@ def solve_day_schedule(
     if not feasible:
         return {"scheduled": [], "meals": [], "selected_ids": [], "status": "INFEASIBLE"}
 
-    required = required_ids or set()
+    required = (required_ids or set()) | set(ordered_ids or [])
     if not required.issubset({str(activity["id"]) for activity in feasible}):
         return {"scheduled": [], "meals": [], "selected_ids": [], "status": "INFEASIBLE"}
     if (travel_matrix_minutes and len(travel_matrix_minutes) == len(activities) + 1
@@ -133,6 +134,9 @@ def solve_day_schedule(
 
     for i, node in enumerate(nodes):
         time_dim.CumulVar(manager.NodeToIndex(i)).SetRange(int(node["_open"]), int(node["_close"]))
+    indices = {node["id"]: manager.NodeToIndex(i) for i, node in enumerate(nodes)}
+    for first, second in zip(ordered_ids or [], (ordered_ids or [])[1:]):
+        routing.solver().Add(time_dim.CumulVar(indices[first]) < time_dim.CumulVar(indices[second]))
     time_dim.CumulVar(routing.Start(0)).SetRange(day_start, day_end)
     time_dim.CumulVar(routing.End(0)).SetRange(day_start, day_end)
     # Finish as early as possible (an idle morning is not free), starting at the earliest feasible time.
@@ -152,6 +156,7 @@ def solve_day_schedule(
     scheduled: list[dict] = []
     meals: list[dict] = []
     index = routing.Start(0)
+    previous = 0
     while not routing.IsEnd(index):
         node = nodes[manager.IndexToNode(index)]
         if not node.get("_depot"):
@@ -162,8 +167,10 @@ def solve_day_schedule(
                 "start_hour": round(start_m / 60, 2),
                 "end_hour": round((start_m + int(node["duration_minutes"])) / 60, 2),
                 "category": node.get("category", "general"),
+                "travel_minutes": matrix[previous][manager.IndexToNode(index)],
             }
             (meals if node.get("_meal") else scheduled).append(row)
+        previous = manager.IndexToNode(index)
         index = solution.Value(routing.NextVar(index))
 
     scheduled.sort(key=lambda x: x["start_hour"])

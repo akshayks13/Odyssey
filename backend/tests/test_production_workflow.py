@@ -119,6 +119,66 @@ def test_failed_job_keeps_the_published_revision(monkeypatch, scripted_llm):
     assert owner.get(f"/api/trips/{trip}").json()["job"]["status"] == "failed"
 
 
+@pytest.mark.parametrize(("action", "extra"), [
+    ("remove", {"activity_id": "llm-tea-plantation-tour"}),
+    ("earlier", {"activity_id": "llm-tea-plantation-tour"}),
+    ("move", {"day": 2, "activity_id": "llm-top-station-viewpoint", "target_day": 1}),
+    ("add", {"name": "Tea tasting with friends", "duration_minutes": 30}),
+    ("free", {}),
+])
+def test_direct_edit_is_private_and_publishes_only_after_apply(action, extra):
+    owner, guest = TestClient(app), TestClient(app)
+    trip = owner.post("/api/sample").json()["thread_id"]
+    path = f"/api/trips/{trip}"
+    original = owner.get(path).json()
+    data = {"action": action, "day": 1, "revision": original["revision"], **extra}
+    assert guest.post(f"{path}/edit-preview", json=data).status_code == 404
+    job = owner.post(f"{path}/edit-preview", json=data).json()["job_id"]
+    preview = read_events(owner, trip, job)[-1]
+    assert preview["type"] == "done", preview
+    result = owner.get(path).json()
+    assert result["published"] == original["published"]
+    assert result["revision"] == original["revision"]
+    assert result["job"]["kind"] == "preview"
+    days = preview["itinerary"]["days"]
+    expected_unchanged = 2 if action == "move" else 1
+    assert days[expected_unchanged:] == original["published"]["itinerary"]["days"][expected_unchanged:]
+    if action == "earlier":
+        assert next(item for item in days[0]["items"] if item["kind"] == "activity")["activity_id"] == extra["activity_id"]
+    if action == "move":
+        assert any(item["activity_id"] == extra["activity_id"] for item in days[extra["target_day"] - 1]["items"])
+    if action == "free":
+        assert not days[0]["items"] and days[0]["kind"] == "leisure"
+    if action == "add":
+        place = next(item for item in days[0]["items"] if item["activity_name"] == extra["name"])
+        assert not place["cost_known"] and not place["opening_hours_known"]
+    if action == "remove":
+        assert "Tea Plantation Tour" in preview["changes"]["removed"]
+    assert guest.post(f"{path}/edit-preview/{job}/apply").status_code == 404
+    if action == "free":
+        assert owner.delete(f"{path}/edit-preview/{job}").status_code == 204
+        assert owner.post(f"{path}/edit-preview/{job}/apply").status_code == 409
+        assert owner.get(path).json()["revision"] == original["revision"]
+    else:
+        assert owner.post(f"{path}/edit-preview/{job}/apply").json()["revision"] == original["revision"] + 1
+        assert owner.get(path).json()["published"] == preview
+        assert owner.post(f"{path}/edit-preview", json=data).status_code == 409
+
+
+def test_infeasible_move_keeps_the_previous_revision():
+    owner = TestClient(app)
+    trip = owner.post("/api/sample").json()["thread_id"]
+    path = f"/api/trips/{trip}"
+    original = owner.get(path).json()
+    response = owner.post(f"{path}/edit-preview", json={
+        "action": "move", "day": 1, "revision": 1, "target_day": 2,
+        "activity_id": "llm-eravikulam-national-park",
+    })
+    result = read_events(owner, trip, response.json()["job_id"])[-1]
+    assert result["code"] == "manual_schedule_conflict"
+    assert owner.get(path).json()["published"] == original["published"]
+
+
 def test_completed_job_replays_and_conflicting_edit_is_rejected(monkeypatch):
     owner = TestClient(app)
     trip = owner.post("/api/sample").json()["thread_id"]
