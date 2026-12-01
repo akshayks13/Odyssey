@@ -76,7 +76,7 @@ The local database is `backend/odyssey.db` by default. The browser cookie holds 
 
 ![Odyssey architecture from browser to API, storage, and planning worker](docs/odyssey-architecture.svg)
 
-[Detailed architecture diagram (v2)](docs/odyssey-architecture-v2.svg)
+[Odyssey planning architecture](docs/odyssey-planning-architecture.svg)
 
 ## Checks
 

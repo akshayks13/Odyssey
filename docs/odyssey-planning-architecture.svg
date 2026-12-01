@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1120" height="1390" viewBox="0 0 1120 1390" role="img" aria-labelledby="title description">
-  <title id="title">Odyssey architecture v2</title>
+  <title id="title">Odyssey planning architecture</title>
   <desc id="description">Requests pass from the browser through Next.js to FastAPI. SQLite holds browser-owned trips, queued jobs, progress events, published revisions, and share tokens. A leased worker runs the six stages of a new plan in LangGraph. The Edit Router sends edits to the first affected stage. The Critic can ask a specialist to rerun. A usable itinerary publishes atomically with its revision and terminal event. Progress streams back through FastAPI and can be replayed.</desc>
   <defs>
     <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
@@ -27,7 +27,7 @@
 
   <rect x="1" y="1" width="1118" height="1388" rx="25" fill="#f8f4ed" stroke="#e6dccf"/>
   <text x="40" y="66" class="title">Odyssey architecture</text>
-  <text x="40" y="98" class="detail">Application overview · v2</text>
+  <text x="40" y="98" class="detail">Request flow, planning agents, and storage</text>
 
   <g transform="translate(38 125)">
     <text x="0" y="25" class="section">Requests and live progress</text>
