@@ -18,12 +18,19 @@
 
 **Sample itinerary**
 
-![Odyssey sample itinerary showing the destination route, planning sidebar, and first day's schedule](docs/screenshots/odyssey-trip.png)
+![Odyssey sample itinerary showing Planning progress, Today view, and Trip check](docs/screenshots/odyssey-trip.png)
+
+**Compare transport options**
+
+![Odyssey transport comparison showing the current transfer, an alternative, and the estimated time and price difference](docs/screenshots/07-transport-comparison.png)
+
+See the [transport preview](docs/screenshots/08-transport-preview.png) and [full screenshot gallery](docs/screenshots/). The transport screenshots use sample estimates.
 
 ## What you can do
 
 - **Plan in plain language.** Include your dates, group size, interests, and any must-visit places.
 - **Explore the route and schedule.** Filter the map by day and select a stop to find it in the itinerary.
+- **Compare longer transfers.** Open **Compare options** below a transfer to see estimated journey times and group costs. Preview what a switch would change before applying it.
 - **See where the budget goes.** Review estimated stays, meals, transport, and activities, with any missing prices listed separately.
 - **Change the plan as you go.** Pin or swap stops, request a change in plain language, and restore earlier revisions.
 - **Save and share.** Reopen trips in the browser that created them, export the itinerary as JSON, or create a revocable view-only link viewers can copy into their own trip.
