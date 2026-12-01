@@ -13,7 +13,7 @@ export const metadata: Metadata = {
   description,
   applicationName: "Odyssey",
   openGraph: { type: "website", siteName: "Odyssey", title, description },
-  twitter: { card: "summary_large_image", title, description },
+  twitter: { card: "summary", title, description },
 };
 
 export const viewport: Viewport = { themeColor: "#f8f4ed" };
