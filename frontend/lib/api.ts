@@ -20,7 +20,7 @@ export interface TripStatus {
   revision: number;
   sample: boolean;
   published: AgentStepEvent | null;
-  job: { id: string; status: JobStatus; result: AgentStepEvent | null } | null;
+  job: { id: string; kind?: string; status: JobStatus; result: AgentStepEvent | null } | null;
 }
 
 export interface SavedTrip {

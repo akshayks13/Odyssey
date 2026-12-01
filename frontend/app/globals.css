@@ -106,3 +106,29 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+.odyssey-print {
+  display: none;
+}
+
+@media print {
+  body:has(.odyssey-print) *:not(:has(.odyssey-print)):not(.odyssey-print):not(.odyssey-print *) {
+    display: none !important;
+  }
+
+  body:has(.odyssey-print), body:has(.odyssey-print) main {
+    display: block;
+    background: white;
+    color: black;
+  }
+
+  .odyssey-print {
+    display: block;
+    padding: 12px 0;
+  }
+
+  .odyssey-print h1 { font-size: 22pt; }
+  .odyssey-print h2 { font-size: 14pt; font-weight: 700; }
+  .odyssey-print section { margin: 14pt 0; break-inside: avoid; }
+  .odyssey-print li { margin: 3pt 0; }
+}

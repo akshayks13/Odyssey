@@ -3,15 +3,7 @@
 import { Bed, Bus, Car, Coffee, CloudRain, MapPin, Plane, Sun, TrainFront, Utensils } from "lucide-react";
 import { AlternativeActivity, Hotel, Itinerary, ItineraryDay, RouteLeg, StopEdit } from "@/lib/types";
 import { cn } from "@/lib/cn";
-
-function formatHour(h: number): string {
-  const totalMinutes = Math.round(h * 60);
-  const hours = Math.floor(totalMinutes / 60) % 24;
-  const minutes = totalMinutes % 60;
-  const period = hours >= 12 ? "PM" : "AM";
-  const displayHour = hours % 12 === 0 ? 12 : hours % 12;
-  return `${displayHour}:${minutes.toString().padStart(2, "0")} ${period}`;
-}
+import { formatHour, mapsLink } from "@/lib/tripTools";
 
 function formatDate(iso?: string | null): string | null {
   if (!iso) return null;
@@ -152,7 +144,7 @@ export function ItineraryView({ itinerary, hotels = [], incomplete = false, open
                         <>
                           <span className="text-xs text-muted">{item.cost_known === false ? "Price unknown" : item.cost_inr ? `Est. ₹${item.cost_inr.toLocaleString("en-IN")} pp` : "No fee estimated"}</span>
                           {item.opening_hours_known === false && <span className="text-xs text-muted">Hours unknown</span>}
-                          {item.source && <span className="text-xs text-muted">Model suggestion</span>}
+                          {item.source && <span className="text-xs text-muted">{item.source === "manual" ? "Added manually" : "Model suggestion"}</span>}
                           <span className="rounded-full bg-selected px-2 py-0.5 text-xs text-brand-primary">
                             {item.category}
                           </span>
@@ -163,6 +155,7 @@ export function ItineraryView({ itinerary, hotels = [], incomplete = false, open
                         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm text-brand-primary">
                           {item.coordinates && <a href="#trip-map" onClick={() => onMap(day.day_number, item.activity_id)}
                             className="inline-flex items-center gap-1 hover:underline"><MapPin size={14} aria-hidden /> Show on map</a>}
+                          <a href={mapsLink(item.activity_name, item.destination)} target="_blank" rel="noreferrer" className="hover:underline">Open in Maps</a>
                           {editStop && day.kind === "sightseeing" && (
                             <>
                               <button type="button" disabled={busy} aria-pressed={pinned}

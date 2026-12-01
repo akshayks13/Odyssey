@@ -70,6 +70,7 @@ export function TripActions({ threadId, revision, plan, busy, onRestore }: {
               await requestJson(path, { method: "DELETE" });
               try {
                 localStorage.removeItem(`odyssey-places:${threadId}`);
+                localStorage.removeItem(`odyssey-trip-check:${threadId}`);
               } catch {
                 // Browser storage can be unavailable in private sessions.
               }

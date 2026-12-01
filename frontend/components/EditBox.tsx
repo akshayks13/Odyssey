@@ -35,11 +35,11 @@ export function EditBox({
   }
 
   return (
-    <div className="rounded-3xl border border-line bg-white p-5">
-      <h3 className="flex items-center gap-2 font-semibold text-ink">
-        <MessageSquare className="h-4 w-4 text-brand-primary" />
-        Ask about this trip
-      </h3>
+    <section aria-labelledby="edit-trip-prompt-title" className="rounded-3xl border border-line bg-white p-5">
+      <h2 id="edit-trip-prompt-title" className="flex items-center gap-2 font-semibold text-ink">
+        <MessageSquare className="h-4 w-4 text-brand-primary" aria-hidden />
+        Change or ask about this trip
+      </h2>
 
       {turns.length > 0 && (
         <div className="mt-4 max-h-64 space-y-3 overflow-y-auto pr-1">
@@ -73,7 +73,7 @@ export function EditBox({
           maxLength={2000}
           rows={2}
           disabled={disabled}
-          placeholder={disabled ? "Working on it…" : "e.g. day 3 is too packed, or swap one city for another"}
+          placeholder={disabled ? "Working on it…" : "e.g. Make day 2 lighter, or ask how long the drive takes"}
           className="min-h-[3rem] flex-1 resize-none rounded-2xl border border-line bg-white px-4 py-2.5 text-sm text-ink placeholder:text-grey-500 focus:border-brand-primary focus:outline-none disabled:bg-wash"
         />
         <button
@@ -99,6 +99,6 @@ export function EditBox({
           </button>
         ))}
       </div>
-    </div>
+    </section>
   );
 }

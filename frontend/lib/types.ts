@@ -89,6 +89,7 @@ export interface ScheduledItem {
   source?: string;
   coordinates?: Coordinates | null;
   matches_interests?: string[];
+  travel_minutes?: number | null;
 }
 
 export interface AlternativeActivity {
@@ -105,6 +106,15 @@ export interface StopEdit {
   activity_id: string;
   replace_id?: string;
   unpin?: boolean;
+}
+
+export interface ManualEdit {
+  action: "add" | "move" | "earlier" | "later" | "remove" | "free";
+  day: number;
+  activity_id?: string;
+  target_day?: number;
+  name?: string;
+  duration_minutes?: number;
 }
 
 export interface DayWeather {

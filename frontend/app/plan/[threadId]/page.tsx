@@ -7,7 +7,9 @@ import { ArrowLeft, CalendarDays, Users } from "lucide-react";
 import { AgentTimeline } from "@/components/AgentTimeline";
 import { DisruptionPanel } from "@/components/DisruptionPanel";
 import { EditBox, type ChatTurn } from "@/components/EditBox";
+import { ItineraryEditor } from "@/components/ItineraryEditor";
 import { PlanResults } from "@/components/PlanResults";
+import { TripDayTools } from "@/components/TripDayTools";
 import { TripActions } from "@/components/TripActions";
 import { postJson, requestJson, type DisruptPayload, type QueuedRun, type TripStatus } from "@/lib/api";
 import { useAgentStream } from "@/lib/useAgentStream";
@@ -69,11 +71,13 @@ function TripPage({ threadId }: { threadId: string }) {
   ];
   const busy = submitting || isRunning;
   const result = job?.result;
+  const preview = job?.kind === "preview" && job.status === "completed" ? result : null;
   const failure = job?.status === "failed" ? result?.message ?? "The run could not finish." : "";
+  const previewFailure = job?.kind === "preview" ? failure : "";
   const clarification = job?.status === "needs_input" ? result?.reply : null;
   const turns: ChatTurn[] = [];
   if (lastMessage) turns.push({ role: "user", text: lastMessage });
-  if (!busy && plan && (result?.reply || result?.summary)) {
+  if (!busy && plan && job?.kind !== "preview" && (result?.reply || result?.summary)) {
     turns.push({ role: "assistant", text: result.reply || result.summary || "" });
   }
 
@@ -112,6 +116,22 @@ function TripPage({ threadId }: { threadId: string }) {
     return accepted;
   }
 
+  async function finishPreview(apply: boolean) {
+    if (!job || busy) return;
+    setSubmitting(true);
+    setError("");
+    const endpoint = `${path}/edit-preview/${encodeURIComponent(job.id)}`;
+    try {
+      if (apply) await postJson(`${endpoint}/apply`);
+      else await requestJson(endpoint, { method: "DELETE" });
+      setStatus(await requestJson<TripStatus>(path));
+    } catch (error) {
+      setError((error as Error).message);
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
   async function clarify(event: FormEvent) {
     event.preventDefault();
     if (answer.trim() && await queue("/api/plan", { thread_id: threadId, message: answer })) setAnswer("");
@@ -123,7 +143,7 @@ function TripPage({ threadId }: { threadId: string }) {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-4 px-4 py-5 sm:px-6 sm:py-7">
           <div className="min-w-0">
             <p className="text-sm font-semibold text-brand-primary" role="status">
-              {busy ? "Planning in progress" : failure ? "Planning interrupted" : clarification ? "More information needed" : plan ? "Ready to review" : error ? "Trip unavailable" : "Loading"}
+              {busy ? "Planning in progress" : failure && !previewFailure ? "Planning interrupted" : clarification ? "More information needed" : plan ? "Ready to review" : error ? "Trip unavailable" : "Loading"}
             </p>
             <h1 className="mt-1 break-words font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
               {cities.length ? cities.join(" → ") : "Your itinerary"}
@@ -169,7 +189,7 @@ function TripPage({ threadId }: { threadId: string }) {
         </aside>
         <section className="space-y-5">
           {status?.sample && <p className="rounded-2xl bg-white p-4 text-sm text-muted">Historical sample itinerary. Its dates, forecasts, and prices reflect the original example.</p>}
-          {(error || failure) && (
+          {(error || (failure && !previewFailure)) && (
             <div className="rounded-2xl border border-brand-clay/30 bg-white p-4 text-sm text-brand-clay" role="alert">
               <p>{error || failure}</p>
               {failure && <button type="button" className="mt-2 font-semibold underline" disabled={busy} onClick={() => queue(`${path}/retry`)}>Retry this run</button>}
@@ -194,9 +214,16 @@ function TripPage({ threadId }: { threadId: string }) {
           )}
           {plan && (
             <>
+              <TripDayTools key={status?.revision} plan={plan} tripId={threadId} revision={status?.revision ?? 0}
+                canEdit={plan.editable !== false && !!plan.itinerary?.days.some((day) => day.kind !== "travel")} />
               {plan.editable === false
                 ? <p className="rounded-2xl bg-white p-4 text-sm text-muted">This older trip was recovered for viewing and export. Start a new trip to make edits.</p>
-                : <EditBox turns={turns} suggestions={suggestions} disabled={busy} onSend={send} />}
+                : <>
+                  <EditBox turns={turns} suggestions={suggestions} disabled={busy} onSend={send} />
+                  <ItineraryEditor key={status?.revision} plan={plan} preview={preview} failure={previewFailure} busy={busy}
+                    onPreview={(edit) => queue(`${path}/edit-preview`, { ...edit, revision: status?.revision })}
+                    onFinish={finishPreview} />
+                </>}
               <PlanResults plan={plan} tripId={threadId} busy={busy}
                 editStop={plan.editable === false ? undefined : (edit: StopEdit) => queue(`${path}/stops`, edit)} />
               {plan.editable !== false && <DisruptionPanel threadId={threadId} destinations={plan.selected_destinations ?? []} budgetCeiling={plan.budget?.ceiling_inr ?? 0}
