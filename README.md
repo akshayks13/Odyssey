@@ -1,8 +1,24 @@
-# <img src="frontend/app/icon.svg" width="40" alt=""> Odyssey
+<p align="center">
+  <img src="frontend/app/icon.svg" width="88" height="88" alt="">
+</p>
 
-Odyssey turns a trip idea into an editable day-by-day itinerary. Describe where you want to go, your budget, and your pace. The planner suggests places to visit, works out how the stops fit together, and itemises the estimated costs.
+<h1 align="center">Odyssey</h1>
+
+<p align="center">Turn a trip idea into an editable day-by-day itinerary with a map, suggested stays, and an estimated budget.</p>
+
+<p align="center">
+  <a href="#run-locally">Run locally</a> · <a href="#screenshots">Screenshots</a> · <a href="#how-it-works">How it works</a>
+</p>
+
+## Screenshots
+
+**Trip planner**
 
 ![Odyssey homepage with a wide trip prompt and example trips](docs/screenshots/odyssey-home.png)
+
+**Sample itinerary**
+
+![Odyssey sample itinerary showing the destination route, planning sidebar, and first day's schedule](docs/screenshots/odyssey-trip.png)
 
 ## What you can do
 
@@ -11,8 +27,6 @@ Odyssey turns a trip idea into an editable day-by-day itinerary. Describe where 
 - **See where the budget goes.** Review estimated stays, meals, transport, and activities, with any missing prices listed separately.
 - **Change the plan as you go.** Pin or swap stops, request a change in plain language, and restore earlier revisions.
 - **Save and share.** Reopen trips in the browser that created them, export the itinerary as JSON, or create a revocable view-only link viewers can copy into their own trip.
-
-![Odyssey sample itinerary showing the destination route, planning sidebar, and first day's schedule](docs/screenshots/odyssey-trip.png)
 
 ## Run locally
 
