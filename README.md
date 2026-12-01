@@ -1,12 +1,24 @@
-# <img src="frontend/app/icon.svg" width="42" alt=""> Odyssey
+# <img src="frontend/app/icon.svg" width="40" alt=""> Odyssey
 
-Odyssey turns a trip description into a day-by-day itinerary with stops, estimated transport and stay costs, a budget breakdown, and a map. You can edit the plan in plain language and keep a history of published changes.
+Odyssey turns a trip idea into an editable day-by-day itinerary. Describe where you want to go, your budget, and your pace. The planner suggests places to visit, works out how the stops fit together, and itemises the estimated costs.
 
-A Gemini key enables planning and prompt edits. The sample trip works without a model key. Odyssey uses model-generated suggestions for hotels, transport, attractions, opening hours, and costs. It shows missing prices separately and calculates the itinerary and budget in Python.
+![Odyssey homepage with the trip prompt, example trips, and Munnar landscape](docs/screenshots/odyssey-home.png)
+
+## What you can do
+
+- **Plan in plain language.** Include your dates, group size, interests, and any must-visit places.
+- **Explore the route and schedule.** Filter the map by day and select a stop to find it in the itinerary.
+- **See where the budget goes.** Review estimated stays, meals, transport, and activities, with any missing prices listed separately.
+- **Change the plan as you go.** Pin or swap stops, request a change in plain language, and restore earlier revisions.
+- **Save and share.** Reopen trips in the browser that created them, export the itinerary as JSON, or create a revocable view-only link viewers can copy into their own trip.
+
+![Odyssey sample itinerary showing the destination route, planning sidebar, and first day's schedule](docs/screenshots/odyssey-trip.png)
 
 ## Run locally
 
-Use Python 3.13 and Node.js 24. Copy the backend environment file before adding credentials.
+Use Python 3.13 and Node.js 24.
+
+**Backend**
 
 ```bash
 cd backend
@@ -17,7 +29,9 @@ cp -n .env.example .env
 uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Set `GEMINI_API_KEY` in `backend/.env` for live planning. Groq and Mapbox are optional. A second terminal runs the frontend.
+Set `GEMINI_API_KEY` in `backend/.env` to generate and revise trips in plain language. Groq and Mapbox are optional.
+
+**Frontend** (in a second terminal)
 
 ```bash
 cd frontend
@@ -25,27 +39,19 @@ npm ci
 npm run dev -- --hostname 127.0.0.1
 ```
 
-The frontend uses `http://127.0.0.1:8000` by default. Set `API_BASE_URL` in `frontend/.env.local` only if FastAPI runs at a different address.
+Open [Odyssey](http://127.0.0.1:3000). Choose **See a sample trip** to explore the planner without a model key. Set `API_BASE_URL` in `frontend/.env.local` if FastAPI runs at a different address.
 
-Open [Odyssey](http://127.0.0.1:3000). Choose **See a sample trip** to try the workflow without model calls. Browse the map by day, pin or swap stops, and save alternative places in this browser. The trip page can export a plan, restore earlier versions, or create and revoke a view-only link. A viewer can make a private copy to plan their own trip.
+## How it works
 
-## Screenshots
+The Next.js frontend talks to a FastAPI backend. A LangGraph worker coordinates destination discovery, routing, budgeting, and scheduling. Python computes the route, timetable, and totals. SQLite stores planning progress, trips, and revisions. Suggestions for stays, transport, prices, and opening hours are estimates to verify before travelling.
 
-| Trip planner | Sample itinerary |
-| --- | --- |
-| ![Odyssey homepage with the trip prompt, feature cards, and planning walkthrough](docs/screenshots/odyssey-home.png) | ![Odyssey trip page with the map and itinerary controls](docs/screenshots/odyssey-trip.png) |
-
-[Earlier screenshots](docs/screenshots/) capture the agent timeline, schedule, budget, and disruption scenarios.
-
-## Architecture
-
-![Odyssey browser, API, storage, and planning pipeline](docs/odyssey-architecture.svg)
+![Odyssey architecture from browser to API, storage, and planning worker](docs/odyssey-architecture.svg)
 
 ## Checks
 
 ```bash
 cd backend
-python -m pytest -q
+.venv/bin/python -m pytest -q
 ```
 
 ```bash
@@ -59,10 +65,9 @@ npx playwright install chromium
 ODYSSEY_TEST_PYTHON="$PWD/../backend/.venv/bin/python" npm run test:e2e
 ```
 
-The tests use saved and fixture-backed trips. The frontend fonts ship with the application, so a build after dependency installation needs no font download.
+The test suite uses fixture-backed trips and requires no model key.
 
-## Documentation
+## Further reading
 
-- [Architecture and planner behavior](docs/how_it_works.md)
+- [Architecture and planner behaviour](docs/how_it_works.md)
 - [Deployment and operations](docs/deployment.md)
-- [Archived course material](docs/coursework/)

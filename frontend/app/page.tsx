@@ -81,47 +81,55 @@ export default function Home() {
 
   return (
     <div className="bg-paper">
-      <section id="plan" aria-labelledby="odyssey-heading" className="odyssey-hero relative isolate px-4 pb-12 pt-14 sm:px-6 sm:pb-16 sm:pt-20">
-        <div className="mx-auto max-w-3xl text-center">
-          <h1 id="odyssey-heading">
-            <Wordmark size="lg" className="sm:text-[5.25rem]" />
-          </h1>
-          <p className="mx-auto mt-5 max-w-xl text-balance text-lg leading-relaxed text-muted sm:text-xl">
-            Plan a trip around your time, budget, and pace. Get a route, suggested stays, and a day-by-day itinerary.
-          </p>
-          <form onSubmit={onSearch} aria-busy={busy}
-            className="mt-8 rounded-search border border-line bg-white p-4 text-left shadow-search transition-shadow focus-within:border-brand-primary/50 focus-within:shadow-search-hover sm:p-5">
-            <label htmlFor="trip-prompt" className="flex items-center gap-2 text-sm font-semibold text-brand-primary">
-              <MapPin className="h-4 w-4" aria-hidden /> Describe your trip
-            </label>
-            <textarea ref={prompt} id="trip-prompt" value={message} onChange={(event) => setMessage(event.target.value)}
-              maxLength={2000} rows={3}
-              placeholder="Two relaxed days based in Munnar, with tea estates and plenty of time outdoors…"
-              className="mt-2 block min-h-24 w-full resize-y rounded-lg bg-paper/60 p-3 text-base text-ink placeholder:text-muted" />
-            <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
-              <button type="button" onClick={() => void navigate(openSample)} disabled={busy}
-                className="rounded text-sm font-semibold text-brand-primary hover:underline disabled:opacity-60">See a sample trip</button>
-              <button type="submit" disabled={busy || !message.trim()}
-                className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50">
-                {busy ? "Opening…" : "Plan trip"}<ArrowRight className="h-4 w-4" aria-hidden />
-              </button>
+      <section id="plan" aria-labelledby="odyssey-heading" className="odyssey-hero relative isolate px-4 py-10 sm:px-6 sm:py-16">
+        <div className="mx-auto grid max-w-6xl items-center gap-8 lg:grid-cols-[1fr_0.86fr] lg:gap-12">
+          <div className="min-w-0">
+            <h1 id="odyssey-heading">
+              <Wordmark size="lg" className="sm:text-[5.25rem]" />
+            </h1>
+            <p className="mt-5 max-w-lg text-pretty text-lg leading-relaxed text-muted sm:text-xl">
+              Plan a trip around your time, budget, and pace. Get a route, suggested stays, and a day-by-day itinerary.
+            </p>
+            <form onSubmit={onSearch} aria-busy={busy}
+              className="mt-8 rounded-search border border-line bg-white p-4 text-left shadow-search transition-shadow focus-within:border-brand-primary/50 focus-within:shadow-search-hover sm:p-5">
+              <label htmlFor="trip-prompt" className="flex items-center gap-2 text-sm font-semibold text-brand-primary">
+                <MapPin className="h-4 w-4" aria-hidden /> Describe your trip
+              </label>
+              <textarea ref={prompt} id="trip-prompt" value={message} onChange={(event) => setMessage(event.target.value)}
+                maxLength={2000} rows={3}
+                placeholder="Two relaxed days based in Munnar, with tea estates and plenty of time outdoors…"
+                className="mt-2 block min-h-24 w-full resize-y rounded-lg bg-paper/60 p-3 text-base text-ink placeholder:text-muted" />
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-3 border-t border-line pt-4">
+                <button type="button" onClick={() => void navigate(openSample)} disabled={busy}
+                  className="rounded text-sm font-semibold text-brand-primary hover:underline disabled:opacity-60">See a sample trip</button>
+                <button type="submit" disabled={busy || !message.trim()}
+                  className="inline-flex items-center gap-2 rounded-full bg-brand-primary px-5 py-2.5 text-sm font-semibold text-white hover:bg-brand-hover disabled:opacity-50">
+                  {busy ? "Opening…" : "Plan trip"}<ArrowRight className="h-4 w-4" aria-hidden />
+                </button>
+              </div>
+            </form>
+            {error && <p role="alert" className="mt-3 text-sm text-brand-clay">{error}</p>}
+            <div className="mt-5 flex flex-wrap items-center gap-2" aria-label="Example trips">
+              <span className="mr-1 text-sm font-medium text-muted">Try an example</span>
+              {EXAMPLES.map(({ label, prompt: example }) => (
+                <button key={label} type="button" disabled={busy} onClick={() => {
+                  setMessage(example);
+                  prompt.current?.focus();
+                }} className="rounded-full border bg-white/80 px-3.5 py-1.5 text-sm text-muted transition-colors hover:border-brand-primary hover:text-brand-primary disabled:opacity-50">
+                  {label}
+                </button>
+              ))}
             </div>
-          </form>
-          {error && <p role="alert" className="mt-3 text-sm text-brand-clay">{error}</p>}
-          <div className="mt-5 flex flex-wrap items-center justify-center gap-2" aria-label="Example trips">
-            <span className="text-sm font-medium text-muted">Try an example</span>
-            {EXAMPLES.map(({ label, prompt: example }) => (
-              <button key={label} type="button" disabled={busy} onClick={() => {
-                setMessage(example);
-                prompt.current?.focus();
-              }} className="rounded-full border bg-white/80 px-3.5 py-1.5 text-sm text-muted transition-colors hover:border-brand-primary hover:text-brand-primary disabled:opacity-50">
-                {label}
-              </button>
-            ))}
+            <a href="#features" className="mt-7 inline-flex items-center gap-2 rounded text-sm font-semibold text-brand-primary hover:underline">
+              Explore what you get <ArrowDown className="h-4 w-4" aria-hidden />
+            </a>
           </div>
-          <a href="#features" className="mt-7 inline-flex items-center gap-2 rounded text-sm font-semibold text-brand-primary hover:underline">
-            Explore what you get <ArrowDown className="h-4 w-4" aria-hidden />
-          </a>
+          <figure className="relative isolate min-h-56 overflow-hidden rounded-3xl bg-brand-hover shadow-card ring-1 ring-ink/10 sm:min-h-72 lg:min-h-[32rem] lg:self-stretch">
+            <Image src={munnar} alt="Illustration of a road through the tea hills of Munnar" fill sizes="(min-width: 1024px) 490px, 95vw" unoptimized fetchPriority="high" className="object-cover object-[66%_center]" />
+            <figcaption className="absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/80 to-transparent px-5 pb-4 pt-10 text-sm font-semibold text-white">
+              <MapPin className="h-4 w-4" aria-hidden /> Munnar, Kerala
+            </figcaption>
+          </figure>
         </div>
       </section>
 
@@ -133,7 +141,7 @@ export default function Home() {
           </div>
           <div className="grid gap-4 sm:grid-cols-2 sm:gap-5 lg:grid-cols-4">
             {FEATURES.map(({ icon: Icon, title, description }) => (
-              <article key={title} className="rounded-2xl border border-line bg-white p-6 shadow-sm transition-colors hover:border-brand-primary/40">
+              <article key={title} className="rounded-2xl border border-line bg-white p-6 shadow-sm transition-shadow hover:shadow-card">
                 <span className="inline-flex rounded-xl bg-selected p-3 text-brand-primary">
                   <Icon className="h-6 w-6" aria-hidden />
                 </span>
@@ -166,19 +174,16 @@ export default function Home() {
       </section>
 
       <section aria-labelledby="start-heading" className="mx-auto max-w-6xl px-4 pb-14 sm:px-6 sm:pb-20">
-        <div className="overflow-hidden rounded-3xl bg-[#164740] text-white shadow-card md:grid md:grid-cols-[0.85fr_1.15fr]">
-          <div className="p-7 sm:p-10 lg:p-12">
+        <div className="flex flex-wrap items-center justify-between gap-5 rounded-3xl bg-brand-hover p-7 text-white shadow-card sm:p-10 lg:px-12">
+          <div>
             <h2 id="start-heading" className="text-balance font-display text-3xl font-semibold tracking-tight sm:text-4xl">Ready when you are</h2>
-            <p className="mt-3 max-w-sm text-lg leading-relaxed text-white/85">
+            <p className="mt-3 max-w-xl text-lg leading-relaxed text-white/85">
               Start with an idea, a budget, or a place you’ve always wanted to visit.
             </p>
-            <a href="#plan" className="mt-6 inline-flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 font-semibold text-brand-hover hover:bg-white focus-visible:outline-white">
-              Start planning <ArrowRight className="h-4 w-4" aria-hidden />
-            </a>
           </div>
-          <div className="relative min-h-52 md:min-h-0">
-            <Image src={munnar} alt="" fill sizes="(min-width: 768px) 600px, 100vw" unoptimized className="object-cover object-[65%_center]" />
-          </div>
+          <a href="#plan" className="inline-flex items-center gap-2 rounded-full bg-paper px-5 py-2.5 font-semibold text-brand-hover hover:bg-white focus-visible:outline-white">
+            Start planning <ArrowRight className="h-4 w-4" aria-hidden />
+          </a>
         </div>
       </section>
     </div>

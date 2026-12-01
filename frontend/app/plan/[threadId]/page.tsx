@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
+import { ArrowLeft, CalendarDays, Users } from "lucide-react";
 import { AgentTimeline } from "@/components/AgentTimeline";
 import { DisruptionPanel } from "@/components/DisruptionPanel";
 import { EditBox, type ChatTurn } from "@/components/EditBox";
@@ -56,6 +57,8 @@ function TripPage({ threadId }: { threadId: string }) {
 
   const progress = useAgentStream(threadId, job?.id ?? null, refresh);
   const plan = status?.published ?? null;
+  const cities = plan?.route?.ordered_destinations ?? plan?.selected_destinations?.map((place) => place.name) ?? [];
+  const trip = plan?.trip;
   const sightseeingDay = plan?.itinerary?.days.find((day) =>
     day.items.filter((item) => item.kind !== "meal").length > 1
   );
@@ -116,17 +119,27 @@ function TripPage({ threadId }: { threadId: string }) {
 
   return (
     <div className="bg-wash">
-      <header className="border-b border-line bg-paper">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4 py-4 sm:px-6">
-          <div>
-            <h1 className="font-display text-2xl font-semibold text-ink">Your itinerary</h1>
-            <p className="text-sm text-muted" role="status">
+      <header className="odyssey-trip-header border-b border-line">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-4 px-4 py-5 sm:px-6 sm:py-7">
+          <div className="min-w-0">
+            <p className="text-sm font-semibold text-brand-primary" role="status">
               {busy ? "Planning in progress" : failure ? "Planning interrupted" : clarification ? "More information needed" : plan ? "Ready to review" : error ? "Trip unavailable" : "Loading"}
             </p>
+            <h1 className="mt-1 break-words font-display text-3xl font-semibold tracking-tight text-ink sm:text-4xl">
+              {cities.length ? cities.join(" → ") : "Your itinerary"}
+            </h1>
+            {trip && (
+              <p className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-muted">
+                <span className="inline-flex items-center gap-1.5"><CalendarDays className="h-4 w-4" aria-hidden />{trip.duration_days} {trip.duration_days === 1 ? "day" : "days"}</span>
+                <span className="inline-flex items-center gap-1.5"><Users className="h-4 w-4" aria-hidden />{trip.travellers} {trip.travellers === 1 ? "traveller" : "travellers"}</span>
+              </p>
+            )}
           </div>
           <div className="flex flex-wrap items-center gap-4">
             {isRunning && <button type="button" disabled={submitting} className="text-sm text-brand-clay hover:underline" onClick={cancel}>Cancel run</button>}
-            <Link href="/trips" className="text-sm font-medium text-brand-primary hover:underline">Saved trips</Link>
+            <Link href="/trips" className="inline-flex items-center gap-2 rounded-full border border-line bg-white px-3.5 py-2 text-sm font-semibold text-brand-primary transition-colors hover:bg-selected">
+              <ArrowLeft className="h-4 w-4" aria-hidden /> Saved trips
+            </Link>
           </div>
         </div>
       </header>

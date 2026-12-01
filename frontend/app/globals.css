@@ -63,6 +63,10 @@ html {
   content: "";
 }
 
+.odyssey-trip-header {
+  background: linear-gradient(110deg, var(--color-selected), var(--background) 68%);
+}
+
 body {
   color: var(--foreground);
   background: var(--background);
