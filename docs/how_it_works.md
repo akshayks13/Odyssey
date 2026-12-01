@@ -34,6 +34,8 @@ LangGraph checkpoints are scoped to one job while it runs. SQLite stores the app
 
 The analyst passes specific interests to discovery, and the scheduler prioritises matching stops. The itinerary lists interests that remain unscheduled. Pinning or swapping a stop uses stored candidate data and requests a schedule revision through the same worker. The publish step records added, removed, and rescheduled stops. It shows an estimated cost change when both budgets are complete.
 
+Transport comparison looks up estimates for a single saved transfer and uses the same time buffers as the scheduler. A transport preview recalculates that day and the trip budget while keeping the other days and reserved stays intact. Applying it saves a new revision and remembers the chosen mode for that leg.
+
 ## Data sources and estimates
 
 - **Gemini** interprets requests and supplies most place, hotel, attraction, and rail or air suggestions. Optional Groq is a fallback. These responses can be incomplete or wrong. Odyssey labels them as estimates and validates their shape and numeric bounds before use.
@@ -51,6 +53,8 @@ The analyst passes specific interests to discovery, and the scheduler prioritise
 | `GET /api/trips/{id}` | Get the published revision and latest job status. |
 | `GET /api/plan/{id}/stream?job_id={job}` | Read a job’s events. Reconnect with `Last-Event-ID`. |
 | `POST /api/revise` or `POST /api/disrupt` | Queue a proposed edit or a simulated disruption. |
+| `GET /api/trips/{id}/transport-options` | Compare the current transfer and alternative estimates for a day and revision. |
+| `POST /api/trips/{id}/edit-preview` | Preview a schedule edit or transport switch against the published revision. |
 | `POST /api/trips/{id}/retry` | Retry the latest failed run against the same revision. |
 | `GET /api/trips/{id}/revisions` | Inspect history and select a revision to restore. |
 | `POST /api/trips/{id}/share` | Create an expiring read-only link. |

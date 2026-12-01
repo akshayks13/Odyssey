@@ -1,9 +1,10 @@
 "use client";
 
 import { Bed, Bus, Car, Coffee, CloudRain, MapPin, Plane, Sun, TrainFront, Utensils } from "lucide-react";
-import { AlternativeActivity, Hotel, Itinerary, ItineraryDay, RouteLeg, StopEdit } from "@/lib/types";
+import { AlternativeActivity, Hotel, Itinerary, ItineraryDay, RouteLeg, StopEdit, TransportTools, TransferTarget } from "@/lib/types";
 import { cn } from "@/lib/cn";
 import { formatHour, mapsLink } from "@/lib/tripTools";
+import { TransportCompare } from "./TransportCompare";
 
 function formatDate(iso?: string | null): string | null {
   if (!iso) return null;
@@ -21,7 +22,7 @@ function LegIcon({ leg }: { leg: RouteLeg }) {
   return leg.vehicle === "bus" ? <Bus className={className} /> : <Car className={className} />;
 }
 
-function LegBlock({ leg, label }: { leg: RouteLeg; label: string }) {
+function LegBlock({ leg, label, tools, target }: { leg: RouteLeg; label: string; tools?: TransportTools; target: TransferTarget }) {
   return (
     <div className="bg-wash px-5 py-3">
       <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">
@@ -35,11 +36,13 @@ function LegBlock({ leg, label }: { leg: RouteLeg; label: string }) {
         {leg.available ? `${leg.mode} · About ${leg.duration_hours.toFixed(1)}h · Estimated ₹${leg.cost_inr.toLocaleString("en-IN")}` : leg.reason || "Duration and fare unknown."}
         {leg.available && leg.mode !== "road" ? " · Model estimate" : ""}
       </p>
+      {tools && (!leg.available || leg.duration_hours >= 2 || leg.mode !== "road") &&
+        <TransportCompare key={tools.revision} tools={tools} target={target} />}
     </div>
   );
 }
 
-export function ItineraryView({ itinerary, hotels = [], incomplete = false, openDay, onOpenDay, selectedId, onMap, alternatives, pins, editStop, busy }: {
+export function ItineraryView({ itinerary, hotels = [], incomplete = false, openDay, onOpenDay, selectedId, onMap, alternatives, pins, editStop, busy, transport }: {
   itinerary: Itinerary;
   hotels?: Hotel[];
   incomplete?: boolean;
@@ -51,6 +54,7 @@ export function ItineraryView({ itinerary, hotels = [], incomplete = false, open
   pins?: Record<string, number>;
   editStop?: (edit: StopEdit) => Promise<boolean>;
   busy?: boolean;
+  transport?: TransportTools;
 }) {
   const lastDay = itinerary.days[itinerary.days.length - 1]?.day_number;
 
@@ -113,7 +117,8 @@ export function ItineraryView({ itinerary, hotels = [], incomplete = false, open
             </button>
             {isOpen && (
               <div className="divide-y divide-grey-100 border-t border-line">
-                {day.travel_leg && <LegBlock leg={day.travel_leg} label={day.day_number === 1 ? "Arrival" : "Travel"} />}
+                {day.travel_leg && <LegBlock leg={day.travel_leg} label={day.day_number === 1 ? "Arrival" : "Travel"}
+                  tools={transport} target={{ day: day.day_number, side: "arrival" }} />}
                 {day.note && day.note !== day.travel_leg?.summary && (
                   <p className="bg-wash px-5 py-3 text-sm text-muted">{day.note}</p>
                 )}
@@ -184,7 +189,8 @@ export function ItineraryView({ itinerary, hotels = [], incomplete = false, open
                     </div>
                   );
                 })}
-                {day.departure_leg && <LegBlock leg={day.departure_leg} label="Heading home" />}
+                {day.departure_leg && <LegBlock leg={day.departure_leg} label="Heading home"
+                  tools={transport} target={{ day: day.day_number, side: "departure" }} />}
                 {overnight && (
                   <div className="bg-wash px-5 py-3">
                     <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted">

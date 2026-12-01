@@ -299,6 +299,7 @@ class EditLocks(TravelModel):
     pinned_cities: list[str] = Field(default_factory=list)
     excluded_cities: list[str] = Field(default_factory=list)
     preferred_mode: Optional[str] = None  # road | rail | air
+    leg_modes: dict[str, TransportMode] = Field(default_factory=dict)
     hotel_prefs: dict[str, str] = Field(default_factory=dict)  # city (lowercase) or "*" -> cheapest | best | hotel name
     excluded_activities: list[str] = Field(default_factory=list)
     pinned_activities: dict[str, int] = Field(default_factory=dict)  # activity name -> day number

@@ -72,6 +72,7 @@ function TripPage({ threadId }: { threadId: string }) {
   const busy = submitting || isRunning;
   const result = job?.result;
   const preview = job?.kind === "preview" && job.status === "completed" ? result : null;
+  const transferTarget = job?.preview_target;
   const failure = job?.status === "failed" ? result?.message ?? "The run could not finish." : "";
   const previewFailure = job?.kind === "preview" ? failure : "";
   const clarification = job?.status === "needs_input" ? result?.reply : null;
@@ -220,11 +221,17 @@ function TripPage({ threadId }: { threadId: string }) {
                 ? <p className="rounded-2xl bg-white p-4 text-sm text-muted">This older trip was recovered for viewing and export. Start a new trip to make edits.</p>
                 : <>
                   <EditBox turns={turns} suggestions={suggestions} disabled={busy} onSend={send} />
-                  <ItineraryEditor key={status?.revision} plan={plan} preview={preview} failure={previewFailure} busy={busy}
+                  <ItineraryEditor key={status?.revision} plan={plan} preview={transferTarget ? null : preview}
+                    failure={transferTarget ? "" : previewFailure} busy={busy}
                     onPreview={(edit) => queue(`${path}/edit-preview`, { ...edit, revision: status?.revision })}
                     onFinish={finishPreview} />
                 </>}
               <PlanResults plan={plan} tripId={threadId} busy={busy}
+                transport={plan.editable !== false && status ? {
+                  path, revision: status.revision, target: transferTarget, plan, preview, failure: previewFailure, busy,
+                  previewMode: (edit) => queue(`${path}/edit-preview`, { ...edit, revision: status.revision }),
+                  finish: finishPreview,
+                } : undefined}
                 editStop={plan.editable === false ? undefined : (edit: StopEdit) => queue(`${path}/stops`, edit)} />
               {plan.editable !== false && <DisruptionPanel threadId={threadId} destinations={plan.selected_destinations ?? []} budgetCeiling={plan.budget?.ceiling_inr ?? 0}
                 onInject={(payload: DisruptPayload) => { void queue("/api/disrupt", payload); }} disabled={busy} />}

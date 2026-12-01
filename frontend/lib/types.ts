@@ -117,6 +117,21 @@ export interface ManualEdit {
   duration_minutes?: number;
 }
 
+export type TransferTarget = { day: number; side: "arrival" | "departure" };
+export type TransportEdit = TransferTarget & { action: "transport"; mode: RouteLeg["mode"] };
+
+export interface TransportTools {
+  path: string;
+  revision: number;
+  target?: TransferTarget | null;
+  plan: AgentStepEvent;
+  preview?: AgentStepEvent | null;
+  failure: string;
+  busy: boolean;
+  previewMode: (edit: TransportEdit) => Promise<boolean>;
+  finish: (apply: boolean) => Promise<void>;
+}
+
 export interface DayWeather {
   summary: string;
   condition: string;

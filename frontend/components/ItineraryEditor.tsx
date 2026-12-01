@@ -36,7 +36,6 @@ export function ItineraryEditor({ plan, preview, failure, busy, onPreview, onFin
   const stopAction = action !== "add" && action !== "free";
   const available = action === "move" ? moveDays.length > 0 && stops.length > 0
     : stopAction ? stops.length >= (action === "remove" ? 1 : 2) : true;
-  const delta = preview?.changes?.budget_delta_inr;
 
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -59,23 +58,7 @@ export function ItineraryEditor({ plan, preview, failure, busy, onPreview, onFin
       <p className="mt-1 text-sm text-muted">Change one or two days at a time. Review the result before publishing it.</p>
       {failure && !busy && <p role="alert" className="mt-3 rounded-xl bg-wash px-3 py-2 text-sm text-brand-clay">{failure}</p>}
       {preview ? (
-        <div className="mt-4 rounded-2xl border bg-selected p-4">
-          <h3 className="font-semibold text-brand-primary">Preview · {preview.summary}</h3>
-          {!!preview.changes?.removed.length && <p className="mt-1 text-sm text-muted">Removed · {preview.changes.removed.join(", ")}</p>}
-          {delta != null && <p className="mt-1 text-sm text-muted">{delta === 0 ? "Estimated cost stays the same" : `Estimated cost change · ${delta > 0 ? "+" : "−"}₹${Math.abs(delta).toLocaleString("en-IN")}`}</p>}
-          {delta == null && !!preview.budget?.unpriced_items?.length && <p className="mt-1 text-sm text-muted">Some costs still need checking.</p>}
-          <ul className="mt-2 divide-y">
-            {preview.itinerary?.days.filter((entry) => {
-              const original = plan.itinerary?.days.find((item) => item.day_number === entry.day_number);
-              return original?.kind !== entry.kind || JSON.stringify(original?.items.map(schedule)) !== JSON.stringify(entry.items.map(schedule));
-            }).map((entry) => <PreviewDay key={entry.day_number} day={entry} />)}
-          </ul>
-          {!!preview.issues?.length && <ul className="mt-2 space-y-1 text-sm text-brand-clay">{preview.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>}
-          <div className="mt-3 flex flex-wrap gap-2">
-            <button type="button" disabled={busy} onClick={() => void onFinish(true)} className="rounded-full bg-brand-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Apply change</button>
-            <button type="button" disabled={busy} onClick={() => void onFinish(false)} className="rounded-full border bg-white px-4 py-2 text-sm font-semibold text-brand-primary disabled:opacity-50">Discard preview</button>
-          </div>
-        </div>
+        <ChangePreview plan={plan} preview={preview} busy={busy} onFinish={onFinish} />
       ) : (
         <form key={`${day.day_number}:${action}`} onSubmit={submit} className="mt-4 grid gap-3 sm:grid-cols-2">
           <label className="text-sm font-semibold text-ink">Day to edit
@@ -127,6 +110,38 @@ export function ItineraryEditor({ plan, preview, failure, busy, onPreview, onFin
         </form>
       )}
     </section>
+  );
+}
+
+export function ChangePreview({ plan, preview, busy, onFinish }: {
+  plan: AgentStepEvent;
+  preview: AgentStepEvent;
+  busy?: boolean;
+  onFinish: (apply: boolean) => Promise<void>;
+}) {
+  const delta = preview.changes?.budget_delta_inr;
+  return (
+    <div className="mt-4 rounded-2xl border bg-selected p-4">
+      <h3 className="font-semibold text-brand-primary">Preview · {preview.summary}</h3>
+      {preview.budget && <p className="mt-1 text-sm text-muted">
+        {preview.budget.unpriced_items?.length ? "Updated estimated subtotal" : "Updated estimated total"} · ₹{preview.budget.total_inr.toLocaleString("en-IN")}
+      </p>}
+      {!!preview.changes?.removed.length && <p className="mt-1 text-sm text-muted">Removed · {preview.changes.removed.join(", ")}</p>}
+      {delta != null && <p className="mt-1 text-sm text-muted">{delta === 0 ? "Estimated cost stays the same" : `Estimated cost change · ${delta > 0 ? "+" : "−"}₹${Math.abs(delta).toLocaleString("en-IN")}`}</p>}
+      {delta == null && !!preview.budget?.unpriced_items?.length && <p className="mt-1 text-sm text-muted">Some costs still need checking.</p>}
+      <ul className="mt-2 divide-y">
+        {preview.itinerary?.days.filter((entry) => {
+          const original = plan.itinerary?.days.find((item) => item.day_number === entry.day_number);
+          return original?.kind !== entry.kind || original?.travel_leg?.mode !== entry.travel_leg?.mode
+              || original?.departure_leg?.mode !== entry.departure_leg?.mode || JSON.stringify(original?.items.map(schedule)) !== JSON.stringify(entry.items.map(schedule));
+        }).map((entry) => <PreviewDay key={entry.day_number} day={entry} />)}
+      </ul>
+      {!!preview.issues?.length && <ul className="mt-2 space-y-1 text-sm text-brand-clay">{preview.issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <button type="button" disabled={busy} onClick={() => void onFinish(true)} className="rounded-full bg-brand-primary px-4 py-2 text-sm font-semibold text-white disabled:opacity-50">Apply change</button>
+        <button type="button" disabled={busy} onClick={() => void onFinish(false)} className="rounded-full border bg-white px-4 py-2 text-sm font-semibold text-brand-primary disabled:opacity-50">Discard preview</button>
+      </div>
+    </div>
   );
 }
 

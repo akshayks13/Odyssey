@@ -256,3 +256,83 @@ def test_legacy_trip_recovery_requires_a_one_time_code():
     assert visitor.get(f"/api/itinerary/{private_id}").json()["itinerary"] == payload["itinerary"]
     assert TestClient(app).get(f"/api/trips/{private_id}").status_code == 404
     assert visitor.post("/api/trips/recover", json={"code": code}).status_code == 404
+
+
+def test_transport_preview_only_replaces_the_selected_transfer(monkeypatch):
+    from services import transport_options
+
+    transport_options._options_cache.clear()
+
+    requested = []
+
+    def train_quote(origin, destination, mode, date):
+        requested.append((mode, date))
+        return {"available": mode == "rail", "duration_hours": 2.75, "cost_inr": 350,
+                "source": "model", "operator": "Rail service"}
+
+    monkeypatch.setattr(transport_options.search_public_transport, "func", train_quote)
+    owner, guest = TestClient(app), TestClient(app)
+    trip = owner.post("/api/sample").json()["thread_id"]
+    path = f"/api/trips/{trip}"
+    original = owner.get(path).json()["published"]
+    day = next(item for item in original["itinerary"]["days"] if item["travel_leg"])
+    number = day["day_number"]
+    query = {"day": number, "side": "arrival", "revision": 1}
+    assert guest.get(f"{path}/transport-options", params=query).status_code == 404
+    assert owner.get(f"{path}/transport-options", params={**query, "revision": 2}).status_code == 409
+    options = owner.get(f"{path}/transport-options", params=query).json()
+    assert options["current"]["mode"] == "road"
+    assert options["current"]["journey_hours"] == pytest.approx(day["travel_leg"]["duration_hours"] + 0.5)
+    train, = options["alternatives"]
+    assert train["mode"] == "rail" and train["cost_inr"] == 700 and train["journey_hours"] == 4.25
+    assert {mode for mode, _ in requested} == {"air", "rail"}
+
+    request = {"action": "transport", **query, "mode": "rail"}
+    job = owner.post(f"{path}/edit-preview", json=request).json()["job_id"]
+    preview = read_events(owner, trip, job)[-1]
+    assert preview["type"] == "done", preview
+    assert preview["itinerary"]["days"][number - 1]["travel_leg"]["mode"] == "rail"
+    assert preview["itinerary"]["days"][:number - 1] == original["itinerary"]["days"][:number - 1]
+    assert preview["itinerary"]["days"][number:] == original["itinerary"]["days"][number:]
+    assert preview["budget"]["transport_inr"] == pytest.approx(
+        original["budget"]["transport_inr"] - day["travel_leg"]["cost_inr"] + 700
+    )
+    pending = owner.get(path).json()
+    assert pending["published"] == original
+    assert pending["job"]["preview_target"] == {"day": number, "side": "arrival"}
+    assert guest.post(f"{path}/edit-preview/{job}/apply").status_code == 404
+    assert owner.post(f"{path}/edit-preview/{job}/apply").json()["revision"] == 2
+    assert owner.get(path).json()["published"] == preview
+    assert owner.post(f"{path}/edit-preview/{job}/apply").status_code == 409
+    assert load_state(trip)["edit_locks"].leg_modes == {"Munnar|Thekkady": "rail"}
+
+    request.update(revision=2, mode="air")
+    job = owner.post(f"{path}/edit-preview", json=request).json()["job_id"]
+    assert read_events(owner, trip, job)[-1]["code"] == "transport_option_unavailable"
+    assert owner.get(path).json()["published"] == preview
+    transport_options._options_cache.clear()
+
+
+def test_return_transfer_preview_keeps_outbound_route(monkeypatch):
+    from models.schemas import RouteLeg
+    from services.itinerary_service import decode_state, sample_plan
+    from services.transport_options import TransportPreview, preview_transport, search_public_transport
+
+    _, blob = sample_plan()
+    state = decode_state(blob)
+    route = state["route"]
+    itinerary = state["final_itinerary"]
+    return_leg = RouteLeg(origin="Thekkady", destination="Kochi", mode="road", duration_hours=3, cost_inr=1450)
+    route.return_leg = return_leg
+    route.total_cost_inr += return_leg.cost_inr
+    state["budget_breakdown"].transport_inr += return_leg.cost_inr
+    itinerary.days[-1].departure_leg = return_leg
+    monkeypatch.setattr(search_public_transport, "func", lambda **args: {
+        "available": args["mode"] == "rail", "duration_hours": 2.5, "cost_inr": 400, "source": "model",
+    })
+    preview = preview_transport(state, TransportPreview(action="transport", revision=1, day=4, side="departure", mode="rail"))
+    assert preview["route"].legs == route.legs
+    assert preview["route"].return_leg.mode == "rail"
+    assert preview["final_itinerary"].days[-1].departure_leg.mode == "rail"
+    assert preview["final_itinerary"].days[:-1] == itinerary.days[:-1]
+    assert state["route"].return_leg.mode == "road"

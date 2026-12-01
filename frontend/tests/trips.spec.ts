@@ -159,3 +159,31 @@ test("trip check, schedule preview, directions, and exports work from the sample
   await expect(page.getByText("Removed Tea Plantation Tour", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Must visit Tea Plantation Tour" })).toHaveCount(0);
 });
+
+test("a transfer keeps its current option and previews a switch before saving", async ({ page }) => {
+  await page.route("**/transport-options?*", async (request) => {
+    const current = { mode: "road", vehicle: "taxi", cost_inr: 2500, journey_hours: 2.6, available: true };
+    await request.fulfill({ json: { current, alternatives: [] } });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "See a sample trip" }).click();
+  await page.getByRole("button", { name: /^Day 3.*Thekkady/ }).click();
+  await page.getByText("Compare options", { exact: true }).click();
+  await page.getByRole("button", { name: "Show estimates" }).click();
+  await expect(page.getByText("In your plan", { exact: true })).toBeVisible();
+  await expect(page.getByText("There are no usable alternative estimates for this transfer.")).toBeVisible();
+  await page.unroute("**/transport-options?*");
+  await page.reload();
+  await page.getByRole("button", { name: /^Day 3.*Thekkady/ }).click();
+  const comparison = page.locator("details").filter({ has: page.getByText("Compare options", { exact: true }) });
+  await comparison.getByText("Compare options", { exact: true }).click();
+  await comparison.getByRole("button", { name: "Show estimates" }).click();
+  await expect(comparison.getByText("In your plan", { exact: true })).toBeVisible();
+  await comparison.getByRole("button", { name: "Preview train" }).click();
+  await expect(comparison.getByText(/Preview · Changed Munnar → Thekkady to train/)).toBeVisible();
+  await expect(comparison.getByText(/Estimated cost change/)).toBeVisible();
+  await page.reload();
+  await comparison.getByRole("button", { name: "Apply change" }).click();
+  await expect(page.getByText(/rail · About 2.8h/)).toBeVisible();
+  await expect(comparison.getByRole("button", { name: "Apply change" })).toHaveCount(0);
+});

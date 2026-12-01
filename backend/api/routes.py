@@ -28,6 +28,7 @@ from services.job_store import (
 from services.legacy import redeem_code
 from services.manual_edit import ManualEdit
 from services.planning_worker import start_worker
+from services.transport_options import Side, TransportPreview, compare_transport
 
 router = APIRouter(prefix="/api")
 _COOKIE_NAME = "odyssey_session"
@@ -220,7 +221,7 @@ def revise_stop(thread_id: str, req: StopEditRequest, request: Request):
 
 
 @router.post("/trips/{thread_id}/edit-preview")
-def queue_edit_preview(thread_id: str, req: ManualEdit, request: Request):
+def queue_edit_preview(thread_id: str, req: ManualEdit | TransportPreview, request: Request):
     with write_session() as session:
         trip = _trip(session, thread_id, request)
         _no_active_job(session, trip.id)
@@ -232,6 +233,22 @@ def queue_edit_preview(thread_id: str, req: ManualEdit, request: Request):
         )))
         job = queue_job(session, trip, "preview", req.model_dump(mode="json"))
     return _queued(trip, job)
+
+
+@router.get("/trips/{thread_id}/transport-options")
+def trip_transport_options(thread_id: str, day: int, side: Side, revision: int, request: Request):
+    with Session(engine) as session:
+        trip = _trip(session, thread_id, request)
+        if trip.revision != revision:
+            raise HTTPException(409, "This trip has changed. Refresh to compare the new transfer.")
+        saved = session.get(Revision, (trip.id, revision))
+        state = decode_state(saved.state_blob) if saved else None
+    if not state or not state.get("trip_spec"):
+        raise HTTPException(409, "No editable trip is available.")
+    try:
+        return compare_transport(state, day, side)
+    except PlanningError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @router.post("/trips/{thread_id}/edit-preview/{job_id}/apply")
@@ -362,8 +379,16 @@ def trip_status(thread_id: str, request: Request):
             "revision": trip.revision, "sample": bool(trip.sample),
             "published": load_itinerary(trip.id) if trip.revision else None,
             "job": {"id": job.id, "kind": job.kind, "status": job.status,
+                    "preview_target": _preview_target(job),
                     "result": json.loads(job.result_json) if job.result_json else None} if job else None,
         }
+
+
+def _preview_target(job: Job) -> dict | None:
+    if job.kind != "preview":
+        return None
+    data = json.loads(job.input_json)
+    return {"day": data["day"], "side": data["side"]} if data.get("action") == "transport" else None
 
 
 @router.get("/trips/{thread_id}/revisions")

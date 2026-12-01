@@ -1,4 +1,4 @@
-import type { AgentStepEvent, TripInfo } from "./types";
+import type { AgentStepEvent, TransferTarget, TripInfo } from "./types";
 
 export interface DisruptPayload {
   thread_id: string;
@@ -20,7 +20,7 @@ export interface TripStatus {
   revision: number;
   sample: boolean;
   published: AgentStepEvent | null;
-  job: { id: string; kind?: string; status: JobStatus; result: AgentStepEvent | null } | null;
+  job: { id: string; kind?: string; preview_target?: TransferTarget | null; status: JobStatus; result: AgentStepEvent | null } | null;
 }
 
 export interface SavedTrip {
@@ -37,8 +37,8 @@ export interface Revision {
   summary: string;
 }
 
-export async function requestJson<T>(path: string, options: RequestInit = {}): Promise<T> {
-  const timeout = AbortSignal.timeout(15_000);
+export async function requestJson<T>(path: string, options: RequestInit = {}, timeoutMs = 15_000): Promise<T> {
+  const timeout = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
   const response = await fetch(path, { ...options, cache: "no-store", signal });
   if (!response.ok) {

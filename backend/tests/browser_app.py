@@ -25,4 +25,17 @@ def extract(message):
 
 patch.setattr("agents.trip_analyst._llm_extract", extract)
 
+from tools.travel_market import search_public_transport  # noqa: E402
+
+original_quote = search_public_transport.func
+
+
+def fixture_quote(origin, destination, mode, date=""):
+    if (origin, destination, mode) == ("Munnar", "Thekkady", "rail"):
+        return {"available": True, "duration_hours": 2.75, "cost_inr": 350, "source": "fixture"}
+    return original_quote(origin, destination, mode, date)
+
+
+patch.setattr(search_public_transport, "func", fixture_quote)
+
 from api.main import app  # noqa: E402

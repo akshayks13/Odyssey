@@ -365,6 +365,8 @@ def _merge_locks(old: EditLocks, new: EditLocks) -> EditLocks:
     for field in ("preferred_mode", "pace", "day_start_hour"):
         if getattr(new, field) is not None:
             setattr(merged, field, getattr(new, field))
+    if new.preferred_mode is not None:
+        merged.leg_modes.clear()
     merged.excluded_activities = list(dict.fromkeys([*merged.excluded_activities, *new.excluded_activities]))
     merged.free_days = sorted({*merged.free_days, *new.free_days})
     merged.light_days = sorted({*merged.light_days, *new.light_days})

@@ -2,18 +2,19 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { Bookmark, CloudRain, Info } from "lucide-react";
-import type { AgentStepEvent, AlternativeActivity, StopEdit } from "@/lib/types";
+import type { AgentStepEvent, AlternativeActivity, StopEdit, TransportTools } from "@/lib/types";
 import { BudgetChart } from "./BudgetChart";
 import { ItineraryView } from "./ItineraryView";
 import { MapView, type MapStop } from "./MapView";
 
-export function PlanResults({ plan, tripId, editStop, busy }: {
+export function PlanResults({ plan, tripId, editStop, busy, transport }: {
   plan: AgentStepEvent;
   tripId?: string;
   editStop?: (edit: StopEdit) => Promise<boolean>;
   busy?: boolean;
+  transport?: TransportTools;
 }) {
-  const [openDay, setOpenDay] = useState<number | null>(plan.itinerary?.days[0]?.day_number ?? null);
+  const [openDay, setOpenDay] = useState<number | null>(transport?.target?.day ?? plan.itinerary?.days[0]?.day_number ?? null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mapDay, setMapDay] = useState<number | null>(null);
   const [saveError, setSaveError] = useState("");
@@ -112,7 +113,7 @@ export function PlanResults({ plan, tripId, editStop, busy }: {
       <ItineraryView itinerary={plan.itinerary} hotels={plan.budget?.selected_hotels ?? []}
         incomplete={Boolean(plan.budget?.unpriced_items?.length)} openDay={openDay} onOpenDay={setOpenDay} selectedId={selectedId}
         onMap={(day, id) => { setMapDay(day); setSelectedId(id); }} alternatives={alternatives}
-        pins={plan.pinned_activities} editStop={editStop} busy={busy} />
+        pins={plan.pinned_activities} editStop={editStop} busy={busy} transport={transport} />
       {(alternatives.length > 0 || saved.length > 0) && (
         <section className="rounded-2xl border bg-white p-4">
           <details>

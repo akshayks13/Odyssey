@@ -34,11 +34,11 @@ from tools.travel_market import check_transport_disruptions, search_public_trans
 _MODES = {m.value for m in TransportMode}
 
 
-def _pair(origin: str, destination: str) -> str:
+def leg_key(origin: str, destination: str) -> str:
     return f"{origin}|{destination}"
 
 
-def _leg(origin: str, destination: str, quote: dict, mode: str, travellers: int, available: bool = True, vehicle: str | None = None) -> RouteLeg:
+def priced_leg(origin: str, destination: str, quote: dict, mode: str, travellers: int, available: bool = True, vehicle: str | None = None) -> RouteLeg:
     """Air and rail quotes are per seat. A road hop is priced for the whole group by the vehicle the model chose."""
     hours = float(quote.get("duration_hours") or 0)
     if not available:
@@ -149,7 +149,7 @@ def mobility_agent_node(state: TripState) -> dict:
     hops += list(zip(order, order[1:]))
     if return_home:
         hops.append((order[-1], origin_city))
-    road = {_pair(o, d): road_quote(o, d) for o, d in hops}
+    road = {leg_key(o, d): road_quote(o, d) for o, d in hops}
 
     sent_back = [d.reason for d in state.get("replan_directives", []) if d.target_agent == "mobility_agent"]
     decision = llm_decide(
@@ -208,8 +208,9 @@ def mobility_agent_node(state: TripState) -> dict:
         return days
 
     def make_leg(origin: str, destination: str, day_number: int) -> RouteLeg:
-        pair = _pair(origin, destination)
-        mode = modes.get(pair, "road")
+        pair = leg_key(origin, destination)
+        override = locks.leg_modes.get(pair)
+        mode = override.value if override else modes.get(pair, "road")
         route_date = (date.fromisoformat(travel_date) + timedelta(days=day_number - 1)).isoformat() if travel_date else ""
         event_targets = {event.target for event in transport_events if event.day == day_number}
         road_data = road[pair].copy()
@@ -222,8 +223,8 @@ def mobility_agent_node(state: TripState) -> dict:
             road_data["reason"] = "Duration and fare account for the simulated disruption."
 
         road_hours = float(road_data["duration_hours"])
-        too_long = mode == "road" and road_hours > cap and locks.preferred_mode != "road"
-        discover = too_long or (not road_ok and mode == "road" and locks.preferred_mode != "road")
+        too_long = not override and mode == "road" and road_hours > cap and locks.preferred_mode != "road"
+        discover = too_long or (not override and not road_ok and mode == "road" and locks.preferred_mode != "road")
         options = ["air", "rail"] if discover else ([mode] if mode in ("air", "rail") else [])
         quotes = []
         for option in options if not affected else []:
@@ -232,15 +233,18 @@ def mobility_agent_node(state: TripState) -> dict:
                 quotes.append((option, quote))
         if quotes:
             option, quote = min(quotes, key=lambda item: float(item[1]["duration_hours"]))
-            leg = _leg(origin, destination, quote, option, travellers, not affected)
+            leg = priced_leg(origin, destination, quote, option, travellers, not affected)
+        elif override and mode != "road" and not affected:
+            leg = priced_leg(origin, destination, {"reason": "No usable estimate for your selected transport mode."}, mode, travellers, False)
         else:
-            leg = _leg(origin, destination, road_data, "road", travellers, road_ok, vehicle)
+            leg = priced_leg(origin, destination, road_data, "road", travellers, road_ok,
+                             "taxi" if override == TransportMode.ROAD else vehicle)
         return leg.model_copy(update={"date": route_date or None, "origin_coordinates": coords.get(origin),
                                       "destination_coordinates": coords.get(destination)})
 
     duration = spec.duration_days if spec else len(order)
     counts = {name: len(acts) for name, acts in state.get("candidate_activities", {}).items()}
-    initial = plan_stays(order, duration, {dest: road[_pair(o, dest)]["duration_hours"] for o, dest in hops}, counts)
+    initial = plan_stays(order, duration, {dest: road[leg_key(o, dest)]["duration_hours"] for o, dest in hops}, counts)
     start_days = leg_dates(initial)
     legs = [make_leg(o, d, start_days.get(d, 1)) for o, d in hops]
     stay_plan = plan_stays(order, duration, {leg.destination: leg.duration_hours for leg in legs}, counts)

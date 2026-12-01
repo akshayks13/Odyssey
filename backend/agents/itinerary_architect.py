@@ -61,9 +61,9 @@ def _matrix_for_day(depot: Coordinates | None, acts: list[dict]) -> list[list[in
     return matrix if matrix and len(matrix) == len(points) else None
 
 
-def _transfer_buffer(leg: RouteLeg) -> float:
-    """Hours lost around a transfer besides the ride itself (airport or station, check-in)."""
-    return 1.5 if leg.mode in (TransportMode.AIR, TransportMode.RAIL) else 0.5
+def journey_hours(leg: RouteLeg) -> float:
+    """Journey estimate plus the scheduling buffer for check-in or transfers."""
+    return leg.duration_hours + (1.5 if leg.mode in (TransportMode.AIR, TransportMode.RAIL) else 0.5)
 
 
 def _pinned_day(act_name: str, locks: EditLocks) -> int | None:
@@ -72,6 +72,7 @@ def _pinned_day(act_name: str, locks: EditLocks) -> int | None:
 
 def itinerary_architect_node(
     state: TripState, *, manual_days: dict[int, list[str]] | None = None, flexible_stop: str | None = None,
+    transfer_day: int | None = None,
 ) -> dict:
     spec = state["trip_spec"]
     route = state.get("route")
@@ -111,7 +112,11 @@ def itinerary_architect_node(
     activity_costs = {a.id: a.cost_inr for acts in activities_by_dest.values() for a in acts}
     covered_interests: set[str] = set()
     previous = state.get("final_itinerary")
-    previous_days = {day.day_number: day for day in previous.days} if manual_days is not None and previous else {}
+    previous_days = {day.day_number: day for day in previous.days} if previous and (manual_days is not None or transfer_day) else {}
+    reserved_ids = {
+        item.activity_id for number, day in previous_days.items() for item in day.items
+        if transfer_day is not None and number != transfer_day and item.kind == "activity"
+    }
 
     itinerary_days: list[ItineraryDay] = []
     day_number = 1
@@ -132,7 +137,7 @@ def itinerary_architect_node(
         block_start = (start_date + timedelta(days=day_number - 1)).isoformat() if start_date else ""
         weather_by_date = (
             {r["date"]: r for r in trip_weather(dest_name, block_start, block.days)["days"]}
-            if start_date and manual_days is None else {}
+            if start_date and manual_days is None and transfer_day is None else {}
         )
 
         for day_in_block in range(block.days):
@@ -140,7 +145,7 @@ def itinerary_architect_node(
                 break
             existing = previous_days.get(day_number)
             requested = manual_days.get(day_number) if manual_days is not None else None
-            if existing and requested is None:
+            if existing and requested is None and day_number != transfer_day:
                 itinerary_days.append(existing)
                 used = {item.activity_id for item in existing.items if item.kind == "activity"}
                 preference_scores_used.extend(a["preference_score"] for a in pool if a["id"] in used)
@@ -159,10 +164,10 @@ def itinerary_architect_node(
 
             if first_here and inbound:
                 depart = arrival_start if day_number == 1 else day_start  # only the trip's own arrival has a fixed time
-                win_start = max(day_start, depart + inbound.duration_hours + _transfer_buffer(inbound))
+                win_start = max(day_start, depart + journey_hours(inbound))
                 note = inbound.summary
             if is_last_day and return_leg:
-                win_end = day_end - return_leg.duration_hours - _transfer_buffer(return_leg)
+                win_end = day_end - journey_hours(return_leg)
                 note = " · ".join(x for x in (note, return_leg.summary) if x)
 
             if (first_here and inbound and not inbound.available) or (is_last_day and return_leg and not return_leg.available):
@@ -184,6 +189,10 @@ def itinerary_architect_node(
                 cap = 1 if day_number in locks.light_days else per_day_cap
                 pinned_today = [a for a in pool if a["name"].casefold() not in closures and _pinned_day(a["name"], locks) == day_number]
                 waiting = [a for a in pool if a["name"].casefold() not in closures and _pinned_day(a["name"], locks) is None]
+                if transfer_day == day_number:
+                    current_ids = {item.activity_id for item in existing.items if item.kind == "activity"} if existing else set()
+                    waiting = [a for a in waiting if a["id"] not in reserved_ids]
+                    waiting.sort(key=lambda a: a["id"] in current_ids, reverse=True)
                 if directive and directive.keep_activities:
                     waiting = []
                 if rain_simulation or (today_weather and today_weather["rainy"] and today_weather["source"] == "forecast"):  # rain: indoor sights first, outdoor ones wait for a dry day

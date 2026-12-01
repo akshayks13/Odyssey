@@ -17,6 +17,7 @@ from orchestration.state import initial_state
 from services.itinerary_service import encode_state, load_state
 from services.job_store import Job, claim_job, finish_job, heartbeat, record_event
 from services.manual_edit import ManualEdit, preview_schedule
+from services.transport_options import TransportPreview, preview_transport
 
 logger = logging.getLogger(__name__)
 _guard = threading.Lock()
@@ -60,7 +61,11 @@ async def _run_graph(job: Job) -> tuple[dict, bytes | None]:
         if not state or not state.get("final_itinerary"):
             raise PlanningError("This trip has no editable itinerary.", "trip_state_unavailable")
         record_event(job, {"type": "step_start", "agent": "itinerary_architect"})
-        values = await asyncio.to_thread(preview_schedule, state, ManualEdit.model_validate_json(job.input_json))
+        data = json.loads(job.input_json)
+        if data.get("action") == "transport":
+            values = await asyncio.to_thread(preview_transport, state, TransportPreview.model_validate(data))
+        else:
+            values = await asyncio.to_thread(preview_schedule, state, ManualEdit.model_validate(data))
         record_event(job, {"type": "step_complete", "agent": "itinerary_architect", "message": "Previewed the changed days and checked the schedule."})
         payload = {"type": "done", **serialize_final_state(values)}
         return _publishable_result(job, values, payload, state["final_itinerary"], state.get("budget_breakdown"))
