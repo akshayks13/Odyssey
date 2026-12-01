@@ -6,15 +6,9 @@ import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
 
 export const metadata: Metadata = {
-  title: "Odyssey — Travel planning",
-  description: "Plan trips that fit your time, budget, and pace. Destinations, routes, stays, and a day-by-day schedule.",
+  title: "Odyssey — AI Travel Itinerary Planner",
+  description: "Build an editable day-by-day itinerary with a route map, suggested stays, and a budget estimate.",
   applicationName: "Odyssey",
-  openGraph: {
-    type: "website",
-    siteName: "Odyssey",
-    title: "Odyssey — Travel planning",
-    description: "Map out a trip that fits your time, budget, and pace.",
-  },
 };
 
 export const viewport: Viewport = { themeColor: "#f8f4ed" };

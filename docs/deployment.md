@@ -12,6 +12,8 @@ curl -fsS http://127.0.0.1:3000/api/health
 
 Provide `GEMINI_API_KEY` through the environment or a deployment secret. Set `ODYSSEY_SECURE_COOKIES=true` when serving through HTTPS. Keep the proxy read timeout long enough for event streams and pass through buffering controls. Check that a live connection receives a heartbeat before using a managed ingress.
 
+Set `ODYSSEY_SITE_URL` to the public HTTPS origin before building. Odyssey uses it for the homepage canonical URL, the sitemap, and the Open Graph and Twitter preview image. Rebuild if the public domain changes.
+
 Use a persistent local disk with SQLite. Copy it with the SQLite backup API or back up the volume during a stopped, consistent snapshot. Restore into a staging instance and verify that a saved trip opens and can be edited. The database stores browser-owned trips and revision history. Files created by the older prototype remain intact, but its anonymous IDs cannot establish ownership in the new application.
 
 ## Launch checks

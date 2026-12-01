@@ -15,6 +15,9 @@ const nextConfig = {
         { key: "X-Frame-Options", value: "DENY" },
         { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
       ],
+    }, {
+      source: "/:section(plan|trips|share)/:path*",
+      headers: [{ key: "X-Robots-Tag", value: "noindex" }],
     }];
   },
 };
