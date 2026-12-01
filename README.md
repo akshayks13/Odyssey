@@ -20,20 +20,22 @@
 
 ![Odyssey sample itinerary showing Planning progress, Today view, and Trip check](docs/screenshots/odyssey-trip.png)
 
-**Compare transport options**
-
-![Odyssey transport comparison showing the current transfer, an alternative, and the estimated time and price difference](docs/screenshots/07-transport-comparison.png)
-
-See the [transport preview](docs/screenshots/08-transport-preview.png) and [full screenshot gallery](docs/screenshots/). The transport screenshots use sample estimates.
+| | |
+| --- | --- |
+| **Planning progress**<br><a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/01-planning-progress.png" width="112" alt="Planner stages with completion, tool, and model details"></a> | **Planning review and day preview**<br><a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/04-planning-review-and-today.png" width="320" alt="Itinerary showing the planning review and daily travel details"></a> |
+| **Route map**<br><a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/02-route-map.png" width="320" alt="Interactive route map with a day filter and selectable stops"></a> | **Day-by-day schedule**<br><a href="docs/screenshots/03-day-schedule.png"><img src="docs/screenshots/03-day-schedule.png" width="320" alt="Daily itinerary with timed activities, meals, and stop controls"></a> |
+| **Budget and disruptions**<br><a href="docs/screenshots/05-budget-chart-and-disruptions.png"><img src="docs/screenshots/05-budget-chart-and-disruptions.png" width="320" alt="Estimated cost breakdown and disruption simulation controls"></a> | **Planning retry**<br><a href="docs/screenshots/06-planning-retry.png"><img src="docs/screenshots/06-planning-retry.png" width="320" alt="Interrupted planning run with a retry action"></a> |
+| **Transport comparison**<br><a href="docs/screenshots/07-transport-comparison.png"><img src="docs/screenshots/07-transport-comparison.png" width="320" alt="Current transfer and a sample alternative with estimated time and group cost differences"></a> | **Transport change preview**<br><a href="docs/screenshots/08-transport-preview.png"><img src="docs/screenshots/08-transport-preview.png" width="320" alt="Preview of a transport switch showing schedule and budget changes before applying"></a> |
 
 ## What you can do
 
 - **Plan in plain language.** Include your dates, group size, interests, and any must-visit places.
 - **Explore the route and schedule.** Filter the map by day and select a stop to find it in the itinerary.
+- **Use the plan on your trip.** Check the day’s schedule and directions, and review any details you still need to verify.
 - **Compare longer transfers.** Open **Compare options** below a transfer to see estimated journey times and group costs. Preview what a switch would change before applying it.
 - **See where the budget goes.** Review estimated stays, meals, transport, and activities, with any missing prices listed separately.
 - **Change the plan as you go.** Pin or swap stops, request a change in plain language, and restore earlier revisions.
-- **Save and share.** Reopen trips in the browser that created them, export the itinerary as JSON, or create a revocable view-only link viewers can copy into their own trip.
+- **Save, export, and share.** Reopen trips in the browser that created them, print or save a PDF, download calendar events or JSON, or create a revocable view-only link viewers can copy into their own trip.
 
 ## Run locally
 
