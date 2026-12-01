@@ -5,10 +5,15 @@ import "./globals.css";
 import { Header } from "@/components/Header";
 import { Footer } from "@/components/Footer";
 
+const title = "Odyssey — AI Travel Itinerary Planner";
+const description = "Build an editable day-by-day itinerary with a route map, suggested stays, and a budget estimate.";
+
 export const metadata: Metadata = {
-  title: "Odyssey — AI Travel Itinerary Planner",
-  description: "Build an editable day-by-day itinerary with a route map, suggested stays, and a budget estimate.",
+  title,
+  description,
   applicationName: "Odyssey",
+  openGraph: { type: "website", siteName: "Odyssey", title, description },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 export const viewport: Viewport = { themeColor: "#f8f4ed" };

@@ -16,10 +16,7 @@ services:
       timeout: 8s
       retries: 3
   frontend:
-    build:
-      context: ./frontend
-      args:
-        ODYSSEY_SITE_URL: ${ODYSSEY_SITE_URL:-}
+    build: ./frontend
     restart: unless-stopped
     environment:
       API_BASE_URL: http://backend:8000

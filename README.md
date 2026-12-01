@@ -56,7 +56,7 @@ cp -n .env.example .env
 uvicorn api.main:app --host 127.0.0.1 --port 8000
 ```
 
-Set `GEMINI_API_KEY` in `backend/.env` to generate and revise trips in plain language. Groq and Mapbox are optional.
+**Optional Gemini setup for eligible developers.** Google requires Gemini API users to be 18 or older. Eligible developers can create a key in [Google AI Studio](https://aistudio.google.com/apikey), set `GEMINI_API_KEY` in `backend/.env`, and restart FastAPI to enable live planning and prompt-based edits. Keep the key in the backend `.env` and out of Git. Groq and Mapbox are optional. [Gemini API terms](https://ai.google.dev/gemini-api/terms)
 
 **Frontend** (in a second terminal)
 
@@ -71,6 +71,8 @@ Open [Odyssey](http://127.0.0.1:3000). Choose **See a sample trip** to explore t
 ## How it works
 
 The Next.js frontend talks to a FastAPI backend. A LangGraph worker coordinates destination discovery, routing, budgeting, and scheduling. Python computes the route, timetable, and totals. SQLite stores planning progress, trips, and revisions. Suggestions for stays, transport, prices, and opening hours are estimates to verify before travelling.
+
+The local database is `backend/odyssey.db` by default. The browser cookie holds an ownership token that lets the backend find that browser’s saved trips. Clearing the cookie can cut off access to those trips while the records remain in SQLite.
 
 ![Odyssey architecture from browser to API, storage, and planning worker](docs/odyssey-architecture.svg)
 
