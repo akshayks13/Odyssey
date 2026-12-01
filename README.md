@@ -2,7 +2,7 @@
 
 Odyssey turns a trip idea into an editable day-by-day itinerary. Describe where you want to go, your budget, and your pace. The planner suggests places to visit, works out how the stops fit together, and itemises the estimated costs.
 
-![Odyssey homepage with the trip prompt, example trips, and Munnar landscape](docs/screenshots/odyssey-home.png)
+![Odyssey homepage with a wide trip prompt and example trips](docs/screenshots/odyssey-home.png)
 
 ## What you can do
 
