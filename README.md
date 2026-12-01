@@ -61,6 +61,8 @@ The Next.js frontend talks to a FastAPI backend. A LangGraph worker coordinates 
 
 ![Odyssey architecture from browser to API, storage, and planning worker](docs/odyssey-architecture.svg)
 
+[Detailed architecture diagram (v2)](docs/odyssey-architecture-v2.svg)
+
 ## Checks
 
 ```bash

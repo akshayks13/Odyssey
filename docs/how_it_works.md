@@ -4,7 +4,7 @@
 
 The browser calls the Next.js API route on the same origin. That route forwards the request, ownership cookie, and event cursor to FastAPI. The backend assigns a random trip ID and associates it with the hash of a private browser cookie. Creating a view-only link grants separate access to the published itinerary.
 
-![Odyssey architecture from browser and API to persisted jobs and the planning worker](odyssey-architecture.svg)
+![Odyssey architecture v2 showing requests, progress streaming, SQLite, all seven agents, the Critic feedback loop, provider tools, and publishing outcomes](odyssey-architecture-v2.svg)
 
 The plan or edit API persists the job before replying. The worker claims it with a lease and writes progress events to SQLite. A browser refresh can recover the queued or running job through the status endpoint, and the event stream replays persisted events. A worker restart can reclaim an expired lease. A resumed job reruns from its original request and last published revision.
 
