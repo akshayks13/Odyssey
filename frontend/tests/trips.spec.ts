@@ -55,6 +55,7 @@ test("sample ownership and an editable budget change", async ({ page, browser })
   await page.goto("/");
   await page.getByRole("button", { name: "See a sample trip" }).click();
   await expect(page.getByText("Ready to review")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Change or ask about this trip" })).toBeVisible();
   const progress = page.locator("details").filter({ hasText: "Planning progress" });
   await expect(progress.getByText("This sample opens a saved itinerary.", { exact: false })).toBeVisible();
   await expect(progress.getByRole("list", { name: "Planner stages" }).getByRole("listitem")).toHaveCount(6);
@@ -117,4 +118,44 @@ test("day filters, map selection, and saved alternatives work on the sample", as
   await page.reload();
   await page.getByText("Alternative & saved places", { exact: true }).click();
   await expect(page.getByRole("button", { name: `Unsave ${place}` })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("trip check, schedule preview, directions, and exports work from the sample", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "See a sample trip" }).click();
+  await expect(page.getByRole("link", { name: "Get directions", exact: true })).toHaveAttribute("href", /google\.com\/maps\/dir/);
+  await page.getByText(/Stops to verify/).click();
+  const firstCheck = page.getByRole("checkbox", { name: /Eravikulam National Park/ });
+  await firstCheck.check();
+  await page.reload();
+  await page.getByText(/Stops to verify/).click();
+  await expect(firstCheck).toBeChecked();
+
+  await page.getByText("Calendar export and time zones").click();
+  await page.getByLabel("Munnar time zone").fill("Asia/Kolkata");
+  await page.getByLabel("Thekkady time zone").fill("Asia/Kolkata");
+  const download = page.waitForEvent("download");
+  await page.getByRole("button", { name: /Download calendar/ }).click();
+  const calendar = await (await download).createReadStream();
+  let contents = "";
+  for await (const chunk of calendar) contents += chunk;
+  expect(contents).toContain("DTSTART:20261005T033500Z");
+  expect(contents).toContain("SUMMARY:Eravikulam National Park");
+
+  await page.emulateMedia({ media: "print" });
+  await expect(page.getByRole("heading", { name: "Odyssey itinerary" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Trip map" })).toBeHidden();
+  await page.emulateMedia({ media: "screen" });
+
+  const editor = page.getByRole("region", { name: "Edit schedule" });
+  await editor.getByLabel("Change", { exact: true }).selectOption("remove");
+  await editor.getByLabel("Stop", { exact: true }).selectOption("llm-tea-plantation-tour");
+  await editor.getByRole("button", { name: "Preview change" }).click();
+  await expect(editor.getByText(/Preview · Removed Tea Plantation Tour/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Must visit Tea Plantation Tour" })).toBeVisible();
+  await page.reload();
+  await expect(editor.getByRole("button", { name: "Apply change" })).toBeVisible();
+  await editor.getByRole("button", { name: "Apply change" }).click();
+  await expect(page.getByText("Removed Tea Plantation Tour", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Must visit Tea Plantation Tour" })).toHaveCount(0);
 });
