@@ -12,15 +12,24 @@
 
 ## Screenshots
 
-| | |
-| --- | --- |
-| <a href="docs/screenshots/odyssey-home.png"><img src="docs/screenshots/previews/odyssey-home.webp" width="336" alt="Odyssey homepage with a wide trip prompt and example trips"></a><br>**Trip planner** | <a href="docs/screenshots/odyssey-trip.png"><img src="docs/screenshots/previews/odyssey-trip.webp" width="336" alt="Odyssey sample itinerary showing Planning progress, Today view, and Trip check"></a><br>**Sample itinerary** |
-| <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/previews/01-planning-progress.webp" width="336" alt="Planner stages with completion, tool, and model details"></a><br>**Planning progress** | <a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/previews/04-planning-review-and-today.webp" width="336" alt="Itinerary showing the planning review and daily travel details"></a><br>**Planning review and day preview** |
-| <a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/previews/02-route-map.webp" width="336" alt="Interactive route map with a day filter and selectable stops"></a><br>**Route map** | <a href="docs/screenshots/03-day-schedule.png"><img src="docs/screenshots/previews/03-day-schedule.webp" width="336" alt="Daily itinerary with timed activities, meals, and stop controls"></a><br>**Day-by-day schedule** |
-| <a href="docs/screenshots/05-budget-chart-and-disruptions.png"><img src="docs/screenshots/previews/05-budget-chart-and-disruptions.webp" width="336" alt="Estimated cost breakdown and disruption simulation controls"></a><br>**Budget and disruptions** | <a href="docs/screenshots/06-planning-retry.png"><img src="docs/screenshots/previews/06-planning-retry.webp" width="336" alt="Interrupted planning run with a retry action"></a><br>**Planning retry** |
-| <a href="docs/screenshots/07-transport-comparison.png"><img src="docs/screenshots/previews/07-transport-comparison.webp" width="336" alt="Current transfer and a sample alternative with estimated time and group cost differences"></a><br>**Transport comparison** | <a href="docs/screenshots/08-transport-preview.png"><img src="docs/screenshots/previews/08-transport-preview.webp" width="336" alt="Preview of a transport switch showing schedule and budget changes before applying"></a><br>**Transport change preview** |
+<p align="center">
+  <a href="docs/screenshots/odyssey-home.png"><img src="docs/screenshots/previews/odyssey-home.webp" width="336" title="Trip planner" alt="Odyssey homepage with a wide trip prompt and example trips"></a>
+  <a href="docs/screenshots/odyssey-trip.png"><img src="docs/screenshots/previews/odyssey-trip.webp" width="336" title="Sample itinerary" alt="Odyssey sample itinerary showing Planning progress, Today view, and Trip check"></a>
+  <br><br>
+  <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/previews/01-planning-progress.webp" width="336" title="Planning progress" alt="Planner stages with completion, tool, and model details"></a>
+  <a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/previews/04-planning-review-and-today.webp" width="336" title="Planning review and day preview" alt="Itinerary showing the planning review and daily travel details"></a>
+  <br><br>
+  <a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/previews/02-route-map.webp" width="336" title="Route map" alt="Interactive route map with a day filter and selectable stops"></a>
+  <a href="docs/screenshots/03-day-schedule.png"><img src="docs/screenshots/previews/03-day-schedule.webp" width="336" title="Day-by-day schedule" alt="Daily itinerary with timed activities, meals, and stop controls"></a>
+  <br><br>
+  <a href="docs/screenshots/05-budget-chart-and-disruptions.png"><img src="docs/screenshots/previews/05-budget-chart-and-disruptions.webp" width="336" title="Budget and disruptions" alt="Estimated cost breakdown and disruption simulation controls"></a>
+  <a href="docs/screenshots/06-planning-retry.png"><img src="docs/screenshots/previews/06-planning-retry.webp" width="336" title="Planning retry" alt="Interrupted planning run with a retry action"></a>
+  <br><br>
+  <a href="docs/screenshots/07-transport-comparison.png"><img src="docs/screenshots/previews/07-transport-comparison.webp" width="336" title="Transport comparison" alt="Current transfer and a sample alternative with estimated time and group cost differences"></a>
+  <a href="docs/screenshots/08-transport-preview.png"><img src="docs/screenshots/previews/08-transport-preview.webp" width="336" title="Transport change preview" alt="Preview of a transport switch showing schedule and budget changes before applying"></a>
+</p>
 
-Select any preview to open the full-size screenshot.
+<p align="center">Select any preview to open the full-size screenshot.</p>
 
 ## What you can do
 
