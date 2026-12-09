@@ -16,7 +16,7 @@
   <a href="docs/screenshots/odyssey-home.png"><img src="docs/screenshots/odyssey-home.png" width="336" title="Trip planner" alt="Odyssey homepage with a wide trip prompt and example trips"></a>
   <a href="docs/screenshots/odyssey-trip.png"><img src="docs/screenshots/odyssey-trip.png" width="336" title="Sample itinerary" alt="Odyssey sample itinerary showing Planning progress, Today view, and Trip check"></a>
   <br><br>
-  <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/01-planning-progress.png" width="280" title="Planning progress" alt="Planner stages with completion, tool, and model details"></a>
+  <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/01-planning-progress.png" width="336" title="Planning progress" alt="Planner stages with completion, tool, and model details"></a>
   <a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/04-planning-review-and-today.png" width="336" title="Planning review and day preview" alt="Itinerary showing the planning review and daily travel details"></a>
   <br><br>
   <a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/02-route-map.png" width="336" title="Route map" alt="Interactive route map with a day filter and selectable stops"></a>
