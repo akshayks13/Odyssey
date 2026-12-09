@@ -1,0 +1,29 @@
+services:
+  backend:
+    build: ./backend
+    restart: unless-stopped
+    environment:
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      GEMINI_MODEL: ${GEMINI_MODEL:-gemini-3.5-flash-lite}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      MAPBOX_API_KEY: ${MAPBOX_API_KEY:-}
+      ODYSSEY_SECURE_COOKIES: ${ODYSSEY_SECURE_COOKIES:-false}
+    volumes:
+      - odyssey_data:/data
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=5)"]
+      interval: 15s
+      timeout: 8s
+      retries: 3
+  frontend:
+    build: ./frontend
+    restart: unless-stopped
+    environment:
+      API_BASE_URL: http://backend:8000
+    ports:
+      - "127.0.0.1:${ODYSSEY_WEB_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+volumes:
+  odyssey_data:

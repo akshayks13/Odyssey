@@ -16,12 +16,13 @@ and `score_preference_match`, because it always needs those.
 """
 from __future__ import annotations
 
-from algorithms.planning import activity_is_excluded
+from algorithms.planning import activity_is_excluded, city_key
 from llm import MODEL_UNAVAILABLE, agent_trace, get_llm, llm_decide
+from models.errors import PlanningError
 from models.schemas import Activity, Coordinates, Destination, DisruptionType, EditLocks, TripSpec
 from orchestration.state import TripState
 from tools import pmap
-from tools.foursquare_api import search_attractions, search_destinations
+from tools.places import search_attractions, search_destinations
 from tools.mapbox_api import geocode_location, get_directions, haversine_km
 from tools.preference_scorer import score_preference_match
 from tools.weather import trip_weather
@@ -38,7 +39,7 @@ _DEFAULT_SCORES = {
 
 
 def _country_of(region: str) -> str:
-    return region.split(",")[-1].strip() if "," in region else "India"
+    return region.rsplit(",", 1)[1].strip() if "," in region else region
 
 
 def _within_a_days_drive(cities: list[Destination], max_daily_hours: float) -> list[Destination]:
@@ -74,10 +75,24 @@ def _resolve_pinned(names: list[str], candidates: list[Destination], spec: TripS
                 region=spec.destination_region,
                 coordinates=Coordinates(lat=geo["lat"], lng=geo["lng"]),
                 description=f"Added at your request ({name.title()})",
+                source=geo.get("source", ""),
             )
         if hit not in out:
             out.append(hit)
     return out
+
+
+def _fixed_base_candidate(name: str, region: str) -> dict:
+    query = region if name.casefold() == region.split(",")[0].strip().casefold() else f"{name}, {region}"
+    geo = geocode_location.invoke({"place_name": query})
+    if geo["lat"] is not None:
+        return {
+            **geo, "name": name, "description": "", "tags": [], "activity_scores": _DEFAULT_SCORES,
+        }
+    for row in search_destinations.invoke({"region": region}):
+        if row["name"].split(",")[0].strip().casefold() == name.casefold():
+            return {**row, "name": name}
+    raise PlanningError(f"Couldn’t locate your required base in {name}. Check the place name and try again.", "fixed_base_unavailable")
 
 
 def destination_agent_node(state: TripState) -> dict:
@@ -88,15 +103,24 @@ def destination_agent_node(state: TripState) -> dict:
     sent_back = [d.reason for d in state.get("replan_directives", []) if d.target_agent == "destination_agent"]
 
     closed_or_risky_names = {
-        d.target for d in disruptions if d.type in (DisruptionType.CLOSURE, DisruptionType.WEATHER)
+        d.target for d in disruptions if d.day is None and d.type in (DisruptionType.CLOSURE, DisruptionType.WEATHER)
     }
-    origin = (spec.origin_city or "").strip().lower()
+    origin = city_key(spec.origin_city)
+    end = city_key(spec.end_city)
     avoid = [c for d in state.get("replan_directives", []) if d.target_agent == "destination_agent" for c in d.constraints.get("avoid", [])]
-    excluded_names = {n.lower() for n in [*locks.excluded_cities, *closed_or_risky_names, *avoid]} | ({origin} if origin else set())
-
-    raw_destinations = search_destinations.invoke({"region": spec.destination_region})
+    excluded_names = {city_key(n) for n in [*locks.excluded_cities, *closed_or_risky_names]}
+    fixed_base = spec.constraints.fixed_base
+    if fixed_base:
+        if city_key(fixed_base) in excluded_names:
+            raise PlanningError(f"Your required base in {fixed_base} is unavailable for this trip. Change the base or review the disruption.", "fixed_base_unavailable")
+        raw_destinations = [_fixed_base_candidate(fixed_base, spec.destination_region)]
+    else:
+        if origin:
+            excluded_names.add(origin)
+        excluded_names.update(city_key(n) for n in avoid if city_key(n) != end)
+        raw_destinations = search_destinations.invoke({"region": spec.destination_region})
     if not raw_destinations:  # the model listed no places: stop, don't invent a one-city trip
-        raise RuntimeError(MODEL_UNAVAILABLE)
+        raise PlanningError(MODEL_UNAVAILABLE, "places_unavailable")
 
     def build_candidate(d: dict) -> Destination:
         score = score_preference_match.invoke({"preferences": prefs, "category_scores": d["activity_scores"]})["score"]
@@ -111,6 +135,7 @@ def destination_agent_node(state: TripState) -> dict:
             description=d["description"],
             tags=d["tags"],
             weather_summary=weather["summary"],
+            source=d.get("source", ""),
             weather_risk=rainy_days >= max(1, round(0.4 * spec.duration_days)) or disrupted,
         )
 
@@ -118,7 +143,7 @@ def destination_agent_node(state: TripState) -> dict:
     candidates.sort(key=lambda d: d.preference_score, reverse=True)
 
     max_destinations = max(1, min(spec.constraints.max_destinations, max(1, spec.duration_days // 2)))
-    viable = [c for c in candidates if c.name.lower() not in excluded_names]
+    viable = [c for c in candidates if city_key(c.name) not in excluded_names]
     named = [c for c in viable if c.name.lower() in spec.raw_input.lower()]
     # The place they asked for is always a stop. Discovery may call it "New Delhi", so match by containment
     # and take the best-ranked one.
@@ -131,14 +156,16 @@ def destination_agent_node(state: TripState) -> dict:
     # Never keep more cities than there are days: the schedule can only cover one city per day, and a
     # city the schedule drops would still be routed to, priced, and drawn on the map.
     max_destinations = min(max_destinations, spec.duration_days)
-    selected = (named or _within_a_days_drive(viable, spec.constraints.max_daily_travel_hours) or candidates)[:max_destinations]
+    selected = (named or _within_a_days_drive(viable, spec.constraints.max_daily_travel_hours))[:max_destinations]
     llm_note = ""
     decision: dict = {}
 
-    if locks.pinned_cities:
+    if fixed_base:
+        llm_note = " Kept your required base."
+    elif locks.pinned_cities:
         # The user chose the cities. Keep them; only replace one that has become unavailable.
-        keep = [c for c in _resolve_pinned(locks.pinned_cities, candidates, spec) if c.name.lower() not in excluded_names]
-        selected = (keep + [c for c in viable if c not in keep])[: max(len(locks.pinned_cities), 1)] or selected
+        keep = [c for c in _resolve_pinned(locks.pinned_cities, candidates, spec) if city_key(c.name) not in excluded_names]
+        selected = (keep + [c for c in viable if c not in keep])[:min(len(locks.pinned_cities), spec.duration_days, 5)] or selected
         llm_note = " Kept your chosen cities."
     else:
         decision = llm_decide(
@@ -167,19 +194,34 @@ def destination_agent_node(state: TripState) -> dict:
                 + f"Heuristic ranking: {[{'name': d.name, 'score': d.preference_score, 'weather': d.weather_summary} for d in candidates[:8]]}."
             ),
         )
-        if decision.get("selected"):
-            wanted = [str(n) for n in decision["selected"] if str(n).lower() not in excluded_names]
+        wanted = decision.get("selected")
+        if isinstance(wanted, list) and all(isinstance(name, str) for name in wanted):
+            wanted = [name for name in wanted if city_key(name) not in excluded_names]
             picked = _match_named(viable, wanted)
-            picked = (named + [p for p in picked if p not in named])[:max(max_destinations, len(named))]  # never drop what they named
+            picked = (named + [p for p in picked if p not in named])[:max_destinations]  # never drop what they named
             if picked:
                 selected = picked
                 llm_note = f" LLM selected {', '.join(d.name for d in selected)}"
-                if decision.get("reasoning"):
+                if isinstance(decision.get("reasoning"), str):
                     llm_note += f" ({decision['reasoning'][:180]})"
+
+    if end and all(city_key(city.name) != end for city in selected):
+        terminal = next((city for city in viable if city_key(city.name) == end), None)
+        if terminal is None and not fixed_base and end not in excluded_names:
+            resolved = _resolve_pinned([spec.end_city], [], spec)
+            if resolved:
+                terminal = resolved[0].model_copy(update={"name": spec.end_city})
+        if terminal is None:
+            raise PlanningError(f"Couldn’t use {spec.end_city} as the final stop. Check the destination and try again.", "end_city_unavailable")
+        selected = [*selected[:max_destinations - 1], terminal]
+
+    if not selected:
+        raise PlanningError("No other usable stop was found. Try changing the destination or choosing a different disruption.", "no_viable_destinations")
 
     raw_acts = pmap(
         lambda dest: search_attractions.invoke(
-            {"destination": dest.name, "category": None, "lat": dest.coordinates.lat, "lng": dest.coordinates.lng}
+            {"destination": dest.name, "category": None, "lat": dest.coordinates.lat, "lng": dest.coordinates.lng,
+             "interests": spec.interests}
         ),
         selected,
         workers=4,
@@ -208,17 +250,27 @@ def destination_agent_node(state: TripState) -> dict:
                     rating=a["rating"],
                     opening_hour=a["opening_hour"],
                     closing_hour=a["closing_hour"],
-                    preference_score=max(a.get("preference_score", 0.5), category_score["score"]),
-                    coordinates=Coordinates(lat=coords["lat"], lng=coords["lng"]) if coords and coords.get("lat") is not None else dest.coordinates,
+                    preference_score=category_score["score"] if a["category"] in prefs else 0.5,
+                    cost_known=a.get("cost_known", True),
+                    opening_hours_known=a.get("opening_hours_known", True),
+                    coordinates=Coordinates.model_validate(coords) if coords else None,
+                    matches_interests=a.get("matches_interests", []),
                     is_closed=False,
                     source=str(a.get("source") or ""),
                 )
             )
         activities_by_dest[dest.name] = acts
 
-    seen: set[str] = set()  # a sight listed under two stops is visited once, at the first
+    seen: set[tuple] = set()
     for name, acts in activities_by_dest.items():
-        activities_by_dest[name] = [a for a in acts if a.name.strip().lower() not in seen and not seen.add(a.name.strip().lower())]
+        unique = []
+        for activity in acts:
+            point = activity.coordinates
+            key = (activity.name.strip().casefold(), round(point.lat, 3), round(point.lng, 3)) if point else (activity.name.casefold(), name)
+            if key not in seen:
+                seen.add(key)
+                unique.append(activity)
+        activities_by_dest[name] = unique
 
     names = ", ".join(d.name for d in selected)
     disrupted_note = f" (demoted {len(closed_or_risky_names)} disrupted option(s))" if closed_or_risky_names else ""

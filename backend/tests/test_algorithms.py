@@ -77,6 +77,15 @@ def test_astar_always_returns_a_plan_even_with_tiny_expansion_budget():
     assert result["algorithm"] in {"weighted_astar", "weighted_astar_anytime_fallback"}
 
 
+@pytest.mark.parametrize("max_expansions", [1, 4000])
+def test_astar_preserves_the_required_final_stop(max_expansions):
+    cities = ["Kochi", "Munnar", "Thekkady", "Alleppey"]
+    graph = build_travel_graph(cities, _get_leg)
+    result = astar_route_search(graph, "Kochi", cities, max_expansions=max_expansions, end="Alleppey")
+    assert set(result["order"]) == set(cities)
+    assert result["order"][-1] == "Alleppey"
+
+
 def test_astar_routes_around_an_unavailable_leg_instead_of_preferring_it():
     """mapbox_api returns a 0.0h/₹0 leg when no road, flight or train was found ("unavailable").
     That used to look like the cheapest, fastest edge in the graph, so A* would pick a route

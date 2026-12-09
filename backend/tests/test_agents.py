@@ -115,6 +115,24 @@ def test_destination_keeps_named_cities_on_short_trip(planning_state):
     assert "Kochi" not in names
 
 
+def test_one_way_request_keeps_the_final_city_and_skips_the_return(planning_state, monkeypatch):
+    request = "Four days from Kochi, stay in Munnar, end in Thekkady, no return to Kochi."
+    _analyst_says(monkeypatch, {
+        "destination_region": "Kerala, India", "origin_city": "Kochi, India",
+        "end_city": "Thekkady", "duration_days": 4, "budget_inr": 40000,
+    })
+    spec = trip_analyst_node(initial_state(request))["trip_spec"]
+    assert spec.end_city == "Thekkady" and not spec.return_to_origin
+    state = {**planning_state, "trip_spec": spec}
+    routed = mobility_agent_node({**state, **destination_agent_node(state)})["route"]
+    assert routed.ordered_destinations == ["Munnar", "Thekkady"]
+    assert [(leg.origin, leg.destination) for leg in routed.legs] == [
+        ("Kochi, India", "Munnar"), ("Munnar", "Thekkady"),
+    ]
+    assert routed.return_leg is None
+    assert routed.total_cost_inr == sum(leg.cost_inr for leg in routed.legs)
+
+
 def _fly_state(trip_spec, travellers=2):
     from models.schemas import Coordinates, Destination
 
@@ -404,7 +422,7 @@ def test_parse_json_blob():
 
 
 def test_search_attractions_comes_from_the_model_and_is_empty_without_one(monkeypatch):
-    import tools.foursquare_api as fsq
+    import tools.places as fsq
 
     acts = fsq.search_attractions.invoke({"destination": "Munnar"})
     assert any("tea" in a["name"].lower() or "eravikulam" in a["name"].lower() for a in acts)
@@ -452,10 +470,10 @@ def test_plan_and_stream_endpoints(use_scripted_analyst):
 
     client = TestClient(app)
     assert client.get("/api/health").json()["status"] == "ok"
-    assert client.post("/api/plan", json={"message": "5 days Kerala", "thread_id": "http-plan-1"}).json()["thread_id"] == "http-plan-1"
     assert client.get("/api/plan/does-not-exist/stream").status_code == 404
-    thread_id = "http-stream-1"
-    assert client.post("/api/plan", json={"message": "5 day trip to Kerala for 2 people, budget 50000, love nature.", "thread_id": thread_id}).status_code == 200
+    queued = client.post("/api/plan", json={"message": "5 day trip to Kerala for 2 people, budget 50000, love nature."})
+    assert queued.status_code == 200
+    thread_id = queued.json()["thread_id"]
     with client.stream("GET", f"/api/plan/{thread_id}/stream") as res:
         body = "".join(res.iter_text())
     assert '"type": "init"' in body and '"type": "done"' in body
@@ -473,11 +491,10 @@ def test_a_clarifying_question_does_not_save_a_null_itinerary(use_scripted_analy
     from services.itinerary_service import load_itinerary, load_state
 
     client = TestClient(app)
-    thread_id = "http-ask-1"
-    client.post("/api/plan", json={"message": "plan something nice for me", "thread_id": thread_id})
+    thread_id = client.post("/api/plan", json={"message": "plan something nice for me"}).json()["thread_id"]
     with client.stream("GET", f"/api/plan/{thread_id}/stream") as res:
         body = "".join(res.iter_text())
-    events = [json.loads(line[5:]) for line in body.split("\n\n") if line.startswith("data:")]
+    events = [json.loads(line[5:]) for line in body.splitlines() if line.startswith("data:")]
     done = next(e for e in events if e["type"] == "done")
     assert done["itinerary"] is None and done["reply"] == "Where would you like to go?"
     assert load_itinerary(thread_id) is None, "a clarifying question must not persist a null itinerary"
@@ -563,11 +580,10 @@ def test_a_city_without_a_hotel_shows_none_not_another_citys(planning_state):
     assert _hotel_for_destination(budget, "Agra").name == "Taj Inn" and _hotel_for_destination(budget, "Mathura") is None
 
 
-def test_sights_come_from_the_model_never_from_foursquare(monkeypatch):
-    import tools.foursquare_api as fsq
+def test_sights_use_model_suggestions(monkeypatch):
+    import tools.places as fsq
 
     fsq._attraction_cache.clear()
-    monkeypatch.setattr(fsq, "_fsq_search", lambda *a, **k: (_ for _ in ()).throw(AssertionError("Foursquare must not be a source")))
     monkeypatch.setattr(fsq, "llm_decide", lambda *a, **k: {"attractions": [
         {"name": "Amber Fort", "category": "culture", "duration_minutes": 120, "rating": 4.6, "opening_hour": 9, "closing_hour": 17, "cost_inr": 200, "lat": 26.98, "lng": 75.85}]})
     monkeypatch.setattr(fsq, "get_llm", lambda: object())

@@ -18,3 +18,9 @@ htmlcov/
 dist/
 build/
 rubrics.txt
+
+*.db-shm
+*.db-wal
+frontend/.next-test/
+frontend/playwright-report/
+frontend/test-results/

@@ -4,14 +4,18 @@ from __future__ import annotations
 from enum import Enum
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 
 # ---------------------------------------------------------------------------
 # Trip Analyst outputs
 # ---------------------------------------------------------------------------
 
-class PreferenceWeights(BaseModel):
+class TravelModel(BaseModel):
+    model_config = ConfigDict(allow_inf_nan=False)
+
+
+class PreferenceWeights(TravelModel):
     """User preference profile, each score in [0, 1]."""
 
     nature: float = 0.5
@@ -26,23 +30,27 @@ class PreferenceWeights(BaseModel):
         return self.model_dump()
 
 
-class TripConstraints(BaseModel):
+class TripConstraints(TravelModel):
     max_daily_travel_hours: float = 4.0
     max_destinations: int = 4
     pace: str = "moderate"  # relaxed | moderate | packed
+    fixed_base: str | None = Field(default=None, max_length=160)
 
 
-class TripSpec(BaseModel):
+class TripSpec(TravelModel):
     """Structured trip specification produced by the Trip Analyst Agent."""
 
     destination_region: str = Field(default="", description="Broad region/state/country, e.g. 'Goa, India'. Empty when the user did not say.")
     duration_days: int = Field(..., ge=1, le=30)
-    travellers: int = Field(default=1, ge=1)
-    budget_inr: float = Field(..., gt=0)
+    travellers: int = Field(default=1, ge=1, le=80)
+    budget_inr: float = Field(..., gt=0, le=100_000_000)
     preferences: PreferenceWeights = Field(default_factory=PreferenceWeights)
     constraints: TripConstraints = Field(default_factory=TripConstraints)
+    interests: list[str] = Field(default_factory=list, max_length=6)
     start_date: Optional[str] = None  # ISO date, optional
     origin_city: Optional[str] = None
+    end_city: str | None = Field(default=None, max_length=160)
+    return_to_origin: bool = True
     needs_clarification: list[str] = Field(default_factory=list)
     clarifying_question: Optional[str] = None  # set when the request cannot be planned yet
     raw_input: str = ""
@@ -52,12 +60,12 @@ class TripSpec(BaseModel):
 # Destination Discovery outputs
 # ---------------------------------------------------------------------------
 
-class Coordinates(BaseModel):
-    lat: float
-    lng: float
+class Coordinates(TravelModel):
+    lat: FiniteFloat = Field(ge=-90, le=90)
+    lng: FiniteFloat = Field(ge=-180, le=180)
 
 
-class Activity(BaseModel):
+class Activity(TravelModel):
     id: str
     name: str
     destination: str
@@ -69,11 +77,14 @@ class Activity(BaseModel):
     closing_hour: int = 18
     preference_score: float = 0.5
     coordinates: Optional[Coordinates] = None
+    cost_known: bool = True
+    opening_hours_known: bool = True
     is_closed: bool = False  # set true by disruption injection
     source: str = ""  # "foursquare" | "seed" | llm provider name
+    matches_interests: list[str] = Field(default_factory=list)
 
 
-class Destination(BaseModel):
+class Destination(TravelModel):
     name: str
     region: str = ""
     coordinates: Coordinates
@@ -82,6 +93,7 @@ class Destination(BaseModel):
     tags: list[str] = Field(default_factory=list)
     weather_summary: Optional[str] = None
     weather_risk: bool = False
+    source: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -94,7 +106,7 @@ class TransportMode(str, Enum):
     AIR = "air"
 
 
-class RouteLeg(BaseModel):
+class RouteLeg(TravelModel):
     origin: str
     destination: str
     mode: TransportMode = TransportMode.ROAD
@@ -107,9 +119,12 @@ class RouteLeg(BaseModel):
     vehicle: Optional[str] = None  # for a road hop: own_car, taxi, tempo_traveller or bus
     source: Optional[str] = None
     reason: Optional[str] = None
+    date: Optional[str] = None
+    origin_coordinates: Optional[Coordinates] = None
+    destination_coordinates: Optional[Coordinates] = None
 
 
-class Route(BaseModel):
+class Route(TravelModel):
     ordered_destinations: list[str]
     legs: list[RouteLeg] = Field(default_factory=list)
     total_distance_km: float = 0.0
@@ -124,7 +139,7 @@ class Route(BaseModel):
 # Budget Optimization outputs
 # ---------------------------------------------------------------------------
 
-class Hotel(BaseModel):
+class Hotel(TravelModel):
     name: str
     destination: str
     price_per_night_inr: float
@@ -132,13 +147,13 @@ class Hotel(BaseModel):
     source: str = "seed"  # "gemini" | "seed" | "generated"
 
 
-class BudgetLineItem(BaseModel):
+class BudgetLineItem(TravelModel):
     category: str
     amount_inr: float
     notes: str = ""
 
 
-class BudgetBreakdown(BaseModel):
+class BudgetBreakdown(TravelModel):
     hotels_inr: float = 0.0
     food_inr: float = 0.0
     activities_inr: float = 0.0
@@ -150,6 +165,7 @@ class BudgetBreakdown(BaseModel):
     selected_hotels: list[Hotel] = Field(default_factory=list)
     line_items: list[BudgetLineItem] = Field(default_factory=list)
     tradeoff_suggestions: list[str] = Field(default_factory=list)
+    unpriced_items: list[str] = Field(default_factory=list)
 
     @property
     def is_within_budget(self) -> bool:
@@ -160,7 +176,7 @@ class BudgetBreakdown(BaseModel):
 # Itinerary Architect outputs
 # ---------------------------------------------------------------------------
 
-class ScheduledItem(BaseModel):
+class ScheduledItem(TravelModel):
     activity_id: str
     activity_name: str
     destination: str
@@ -169,9 +185,15 @@ class ScheduledItem(BaseModel):
     category: str = "general"
     kind: str = "activity"  # activity | meal
     cost_inr: float = 0.0  # per person
+    cost_known: bool = True
+    opening_hours_known: bool = True
+    source: str = ""
+    coordinates: Coordinates | None = None
+    matches_interests: list[str] = Field(default_factory=list)
+    travel_minutes: int | None = None
 
 
-class StayBlock(BaseModel):
+class StayBlock(TravelModel):
     """Days and nights spent in one city. Shared by Budget (hotel bill) and Architect (schedule)."""
 
     destination: str
@@ -180,7 +202,7 @@ class StayBlock(BaseModel):
     travel_day: bool = False  # first day is consumed by a long transfer
 
 
-class DayWeather(BaseModel):
+class DayWeather(TravelModel):
     summary: str = ""
     condition: str = ""
     tmin: Optional[float] = None
@@ -191,7 +213,7 @@ class DayWeather(BaseModel):
     source: str = "forecast"  # forecast | last year
 
 
-class ItineraryDay(BaseModel):
+class ItineraryDay(TravelModel):
     day_number: int
     destination: str
     date: Optional[str] = None  # ISO date
@@ -204,7 +226,7 @@ class ItineraryDay(BaseModel):
     overnight_hotel: Optional[Hotel] = None
 
 
-class Itinerary(BaseModel):
+class Itinerary(TravelModel):
     days: list[ItineraryDay] = Field(default_factory=list)
     total_cost_inr: float = 0.0
     optimization_score: float = 0.0
@@ -221,7 +243,7 @@ class IssueSeverity(str, Enum):
     HIGH = "high"
 
 
-class ValidationIssue(BaseModel):
+class ValidationIssue(TravelModel):
     type: str  # BUDGET | SCHEDULE_CONFLICT | WEATHER | CLOSURE | TRANSPORT | TRAVEL_OVERLOAD
     day: Optional[int] = None
     severity: IssueSeverity = IssueSeverity.MEDIUM
@@ -230,19 +252,19 @@ class ValidationIssue(BaseModel):
     avoid: list[str] = Field(default_factory=list)  # places the fix must not use again
 
 
-class ValidationReport(BaseModel):
+class ValidationReport(TravelModel):
     valid: bool = True
     issues: list[ValidationIssue] = Field(default_factory=list)  # blocking; drive replans
     score: float = 0.0
 
 
-class ReplanDirective(BaseModel):
+class ReplanDirective(TravelModel):
     target_agent: str
     reason: str
     constraints: dict = Field(default_factory=dict)
 
 
-class AgentConflict(BaseModel):
+class AgentConflict(TravelModel):
     subject: str  # e.g. destination name
     claims: dict[str, str]  # agent_name -> claim/complaint
     resolution: Optional[str] = None
@@ -259,24 +281,25 @@ class DisruptionType(str, Enum):
     BUDGET_CUT = "budget_cut"
 
 
-class Disruption(BaseModel):
+class Disruption(TravelModel):
     type: DisruptionType
     target: str  # destination or activity name affected
     description: str
     day: Optional[int] = None
-    new_budget_inr: Optional[float] = None
+    new_budget_inr: Optional[float] = Field(default=None, gt=0, le=100_000_000)
 
 
 # ---------------------------------------------------------------------------
 # Prompt-based editing
 # ---------------------------------------------------------------------------
 
-class EditLocks(BaseModel):
+class EditLocks(TravelModel):
     """What the user has asked for so far. Every specialist reads these, so a later replan does not undo an edit."""
 
     pinned_cities: list[str] = Field(default_factory=list)
     excluded_cities: list[str] = Field(default_factory=list)
     preferred_mode: Optional[str] = None  # road | rail | air
+    leg_modes: dict[str, TransportMode] = Field(default_factory=dict)
     hotel_prefs: dict[str, str] = Field(default_factory=dict)  # city (lowercase) or "*" -> cheapest | best | hotel name
     excluded_activities: list[str] = Field(default_factory=list)
     pinned_activities: dict[str, int] = Field(default_factory=dict)  # activity name -> day number
@@ -304,11 +327,12 @@ class EditLocks(BaseModel):
         if self.pace:
             out.append(f"pace: {self.pace}")
         if self.day_start_hour is not None:
-            out.append(f"start at {self.day_start_hour:g}:00")
+            minutes = round(self.day_start_hour * 60)
+            out.append(f"start at {minutes // 60:02}:{minutes % 60:02}")
         return out
 
 
-class EditDirective(BaseModel):
+class EditDirective(TravelModel):
     """What the Edit Router decided a user message means."""
 
     intent: str = "modify"  # modify | answer
@@ -318,5 +342,8 @@ class EditDirective(BaseModel):
     add_cities: list[str] = Field(default_factory=list)
     remove_cities: list[str] = Field(default_factory=list)
     lock_updates: EditLocks = Field(default_factory=EditLocks)
+    unpin_activity: str | None = None
+    swap_out_id: str | None = None
+    keep_activities: dict[str, int] = Field(default_factory=dict)
     disruptions: list[Disruption] = Field(default_factory=list)
     entry: str = "answer"  # agent to re-run from, or "answer"

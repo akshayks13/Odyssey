@@ -9,7 +9,7 @@ const STATUS_LABEL: Record<AgentStatus, string> = {
   running: "In progress",
   done: "Done",
   error: "Needs attention",
-  kept: "Unchanged",
+  kept: "Skipped",
 };
 
 /**
@@ -75,7 +75,7 @@ export function AgentTimeline({
   /** The tool each running agent is calling right now, if any — real-time evidence of the
    * multi-agent system actually doing something during a step, rather than a silent wait. */
   liveTool?: Record<string, string | null>;
-  finished?: boolean; // a saved plan opened without running: its steps are done
+  finished?: boolean;
 }) {
   const lastFor = (agent: string) => [...messages].reverse().find((m) => m.agent === agent);
 
@@ -86,7 +86,7 @@ export function AgentTimeline({
     <div className="space-y-2">
       {steps.map((agent, i) => {
         const known = statuses[agent] ?? "pending";
-        const status = finished && known === "pending" ? "done" : known;
+        const status = finished && known === "pending" ? "kept" : known;
         const entry = lastFor(agent);
         const message = entry?.message;
         const accent = stepAccent[agent];

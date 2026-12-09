@@ -21,11 +21,56 @@
 
 html {
   scroll-behavior: smooth;
+  scroll-padding-top: 5rem;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-sea);
+  outline-offset: 3px;
+}
+
+.map-stop {
+  width: 29px;
+  height: 29px;
+  border: 2px solid white;
+  border-radius: 50%;
+  background: var(--color-sea);
+  color: white;
+  font-weight: 700;
+  box-shadow: 0 1px 4px #1c191766;
+}
+
+.map-stop[aria-pressed="true"] {
+  background: var(--color-copper);
+  z-index: 1;
+}
+
+.odyssey-hero {
+  background:
+    radial-gradient(ellipse at 15% 18%, #e4efe9 0, transparent 42%),
+    radial-gradient(ellipse at 90% 4%, #f2dfd0 0, transparent 38%),
+    var(--background);
+}
+
+.odyssey-hero::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  background-image: radial-gradient(#1e5c5528 1px, transparent 1px);
+  background-size: 22px 22px;
+  mask-image: radial-gradient(ellipse 75% 75% at 50% 5%, #000, transparent);
+  pointer-events: none;
+  content: "";
+}
+
+.odyssey-trip-header {
+  background: linear-gradient(110deg, var(--color-selected), var(--background) 68%);
 }
 
 body {
   color: var(--foreground);
   background: var(--background);
+  font-family: "Source Sans 3 Variable", system-ui, sans-serif;
   font-feature-settings: "rlig" 1, "calt" 1;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -52,4 +97,38 @@ body {
   .text-balance {
     text-wrap: balance;
   }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+.odyssey-print {
+  display: none;
+}
+
+@media print {
+  body:has(.odyssey-print) *:not(:has(.odyssey-print)):not(.odyssey-print):not(.odyssey-print *) {
+    display: none !important;
+  }
+
+  body:has(.odyssey-print), body:has(.odyssey-print) main {
+    display: block;
+    background: white;
+    color: black;
+  }
+
+  .odyssey-print {
+    display: block;
+    padding: 12px 0;
+  }
+
+  .odyssey-print h1 { font-size: 22pt; }
+  .odyssey-print h2 { font-size: 14pt; font-weight: 700; }
+  .odyssey-print section { margin: 14pt 0; break-inside: avoid; }
+  .odyssey-print li { margin: 3pt 0; }
 }

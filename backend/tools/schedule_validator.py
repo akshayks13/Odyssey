@@ -18,6 +18,9 @@ def validate_time_windows(scheduled_items: list[dict]) -> dict:
     """
     conflicts: list[str] = []
     items = sorted(scheduled_items, key=lambda i: i["start_hour"])
+    for item in items:
+        if not 0 <= item["start_hour"] < item["end_hour"] <= 24:
+            conflicts.append(f"Invalid time range for '{item['activity_name']}'")
     for i in range(len(items) - 1):
         current, nxt = items[i], items[i + 1]
         if current["end_hour"] > nxt["start_hour"]:

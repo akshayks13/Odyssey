@@ -44,7 +44,7 @@ flowchart TD
 | 6 | Critic & Replanner | Coordinator | Which one specialist to re-invoke | Budget, schedule, closure, transport and travel-limit checks |
 | 7 | Edit Router | Front door for changes | What a typed message means and where to re-enter | Name checks, applies the change to the spec and to standing choices |
 
-Full per-agent cards (inputs, outputs, tools, "must not") are in [`PLAN.md`](../PLAN.md#the-6-agents).
+Full per-agent cards (inputs, outputs, tools, "must not") are in [the original project plan](project-plan.md#the-6-agents).
 
 ## 3. PEAS formulation
 

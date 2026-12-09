@@ -2,15 +2,16 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Compass, Map, Menu, Sparkles, X } from "lucide-react";
+import { Compass, ListChecks, Map, Menu, Route, X } from "lucide-react";
 import { useState } from "react";
 import { Wordmark } from "@/components/Wordmark";
 import { cn } from "@/lib/cn";
 
 const links = [
   { name: "Home", href: "/", icon: Compass },
-  { name: "How it works", href: "/#how-it-works", icon: Map },
-  { name: "Features", href: "/#features", icon: Sparkles },
+  { name: "Features", href: "/#features", icon: ListChecks },
+  { name: "How it works", href: "/#how-it-works", icon: Route },
+  { name: "Saved trips", href: "/trips", icon: Map },
 ];
 
 export function Header() {
@@ -24,13 +25,14 @@ export function Header() {
           <Wordmark size="sm" />
         </Link>
 
-        <nav className="hidden items-center gap-1 md:flex">
+        <nav aria-label="Main" className="hidden items-center gap-1 md:flex">
           {links.map((item) => {
-            const active = item.href === "/" ? pathname === "/" : false;
+            const active = pathname === item.href;
             return (
               <Link
                 key={item.name}
                 href={item.href}
+                aria-current={active ? "page" : undefined}
                 className={cn(
                   "flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition-colors",
                   active
@@ -55,6 +57,8 @@ export function Header() {
           <button
             type="button"
             className="rounded-full p-2 text-muted hover:bg-wash md:hidden"
+            aria-expanded={open}
+            aria-controls="mobile-navigation"
             aria-label={open ? "Close menu" : "Open menu"}
             onClick={() => setOpen((v) => !v)}
           >
@@ -65,7 +69,7 @@ export function Header() {
 
       {open && (
         <div className="border-t border-line px-4 py-3 md:hidden">
-          <nav className="flex flex-col gap-1">
+          <nav id="mobile-navigation" aria-label="Main" className="flex flex-col gap-1">
             {links.map((item) => (
               <Link
                 key={item.name}

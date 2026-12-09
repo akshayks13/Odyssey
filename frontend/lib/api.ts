@@ -1,5 +1,4 @@
-// Same-origin: next.config.mjs forwards /api/* to the backend, so no CORS and no address to keep in sync.
-import { AgentStepEvent } from "./types";
+import type { AgentStepEvent, TransferTarget, TripInfo } from "./types";
 
 export interface DisruptPayload {
   thread_id: string;
@@ -10,53 +9,55 @@ export interface DisruptPayload {
   new_budget_inr?: number;
 }
 
-/** A signal that aborts when either `ms` elapses or `existing` (an unmount/manual abort) fires. */
-export function withTimeout(ms: number, existing?: AbortSignal): AbortSignal {
-  const controller = new AbortController();
-  if (existing?.aborted) {
-    controller.abort(existing.reason);
-    return controller.signal;
+export interface QueuedRun {
+  thread_id: string;
+  job_id: string;
+}
+
+export type JobStatus = "queued" | "running" | "failed" | "needs_input" | "completed";
+
+export interface TripStatus {
+  revision: number;
+  sample: boolean;
+  published: AgentStepEvent | null;
+  job: { id: string; kind?: string; preview_target?: TransferTarget | null; status: JobStatus; result: AgentStepEvent | null } | null;
+}
+
+export interface SavedTrip {
+  thread_id: string;
+  title: string;
+  status: JobStatus;
+  trip: TripInfo | null;
+  sample: boolean;
+}
+
+export interface Revision {
+  number: number;
+  created_at: number;
+  summary: string;
+}
+
+export async function requestJson<T>(path: string, options: RequestInit = {}, timeoutMs = 15_000): Promise<T> {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([timeout, options.signal]) : timeout;
+  const response = await fetch(path, { ...options, cache: "no-store", signal });
+  if (!response.ok) {
+    const data = await response.json().catch(() => null);
+    const detail = data?.detail;
+    const message = typeof detail === "string" ? detail : detail?.[0]?.msg;
+    throw new Error(message || `Request failed (${response.status}).`);
   }
-  const timer = setTimeout(() => controller.abort(new Error(`Timed out after ${ms}ms`)), ms);
-  const onAbort = () => controller.abort(existing?.reason);
-  existing?.addEventListener("abort", onAbort, { once: true });
-  controller.signal.addEventListener("abort", () => {
-    clearTimeout(timer);
-    existing?.removeEventListener("abort", onAbort);
-  }, { once: true });
-  return controller.signal;
+  return response.status === 204 ? undefined as T : response.json();
 }
 
-export async function fetchItinerary(threadId: string, signal?: AbortSignal): Promise<Omit<AgentStepEvent, "type">> {
-  const res = await fetch(`/api/itinerary/${encodeURIComponent(threadId)}`, {
-    cache: "no-store",
-    signal: withTimeout(15_000, signal),
-  });
-  if (!res.ok) throw new Error(`Failed to fetch itinerary (${res.status})`);
-  return res.json();
-}
-
-export async function postJson<T = unknown>(path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(path, {
+export function postJson<T = unknown>(path: string, body?: unknown): Promise<T> {
+  return requestJson<T>(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
-    signal: withTimeout(20_000, signal),
   });
-  if (!res.ok) {
-    let detail = `Request failed (${res.status})`;
-    try {
-      const data = await res.json();
-      if (data?.detail) detail = String(data.detail);
-    } catch {
-      /* keep the generic message */
-    }
-    throw new Error(detail);
-  }
-  return res.json() as Promise<T>;
 }
 
-/** Opens the saved sample trip as a new thread. Needs no model. */
 export async function openSample(): Promise<string> {
   const data = await postJson<{ thread_id: string }>("/api/sample");
   return data.thread_id;

@@ -33,7 +33,11 @@ LLM_DISABLED = os.getenv("ODYSSEY_DISABLE_LLM", "").lower() in {"1", "true", "ye
 # some langchain-core versions still read the latter.
 LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY", "") or os.getenv("LANGCHAIN_API_KEY", "")
 LANGSMITH_PROJECT = os.getenv("LANGSMITH_PROJECT") or os.getenv("LANGCHAIN_PROJECT") or "odyssey"
-LANGSMITH_TRACING = bool(LANGSMITH_API_KEY) and os.getenv("LANGSMITH_TRACING", "true").lower() not in {"0", "false", "no"}
+LANGSMITH_TRACING = bool(LANGSMITH_API_KEY) and os.getenv("LANGSMITH_TRACING", "false").lower() not in {"0", "false", "no"}
+
+if not LANGSMITH_TRACING:
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
 
 if LANGSMITH_API_KEY and LANGSMITH_TRACING:
     os.environ["LANGSMITH_TRACING"] = "true"
@@ -45,10 +49,15 @@ if LANGSMITH_API_KEY and LANGSMITH_TRACING:
 
 # --- External travel APIs (all optional) ---------------------------------
 MAPBOX_API_KEY = os.getenv("MAPBOX_API_KEY", "")
-FOURSQUARE_API_KEY = os.getenv("FOURSQUARE_API_KEY", "")
 
 # --- Replanning ---------------------------------------------------------
 MAX_REPLAN_ITERATIONS = int(os.getenv("MAX_REPLAN_ITERATIONS", "3"))
 
 # --- Server ---------------------------------------------------------------
-CORS_ORIGINS = os.getenv("CORS_ORIGINS", "http://localhost:3000").split(",")
+CORS_ORIGINS = [origin.strip() for origin in os.getenv("CORS_ORIGINS", "").split(",") if origin.strip()]
+
+# --- Job processing and browser ownership --------------------------------
+JOB_TIMEOUT_SECONDS = int(os.getenv("ODYSSEY_JOB_TIMEOUT_SECONDS", "240"))
+JOB_LIMIT_PER_HOUR = int(os.getenv("ODYSSEY_JOB_LIMIT_PER_HOUR", "20"))
+MAX_ACTIVE_JOBS = int(os.getenv("ODYSSEY_MAX_ACTIVE_JOBS", "12"))
+SECURE_COOKIES = os.getenv("ODYSSEY_SECURE_COOKIES", "false").lower() in {"1", "true", "yes"}

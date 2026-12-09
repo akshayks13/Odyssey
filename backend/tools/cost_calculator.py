@@ -6,8 +6,9 @@ import math
 from langchain_core.tools import tool
 
 from llm import llm_json
+from tools.cache import ExpiringCache
 
-_food_cache: dict[tuple[str, str], float] = {}
+_food_cache = ExpiringCache(24 * 3600)
 _DEFAULT_FOOD_PER_DAY = {"budget": 500.0, "mid": 900.0, "premium": 1800.0}  # the one fallback, if the model cannot price it
 
 # Typical Indian road costs in rupees, rough on purpose. A vehicle is priced per vehicle and holds `seats` people;
@@ -23,20 +24,21 @@ LOCAL_TRANSPORT_PER_DAY = 500.0  # autos and cabs between sights, per group of f
 
 def _llm_food_cost(region: str, tier: str) -> float | None:
     key = (region.strip().lower(), tier)
-    if key not in _food_cache:
-        data = llm_json(
-            "You estimate travel food costs. Reply ONLY with JSON.",
-            f"Typical food spend per person per day (three meals plus snacks) in INR for a {tier}-tier traveller "
-            f'in {region}. Schema: {{"per_person_per_day_inr": number}}',
-        )
-        try:
-            value = float(data.get("per_person_per_day_inr") or 0)
-        except (TypeError, ValueError):
-            value = 0.0
-        if not 150 <= value <= 4000:  # outside this range the estimate is not credible
-            return None
-        _food_cache[key] = value
-    return _food_cache[key]
+    if (cached := _food_cache.get(key)) is not None:
+        return cached
+    data = llm_json(
+        "You estimate travel food costs. Reply ONLY with JSON.",
+        f"Typical food spend per person per day (three meals plus snacks) in INR for a {tier}-tier traveller "
+        f'in {region}. Schema: {{"per_person_per_day_inr": number}}',
+    )
+    try:
+        value = float(data.get("per_person_per_day_inr") or 0)
+    except (TypeError, ValueError):
+        return None
+    if not 150 <= value <= 25_000:
+        return None
+    _food_cache[key] = value
+    return value
 
 
 @tool(parse_docstring=True)
@@ -68,9 +70,10 @@ def estimate_food_costs(duration_days: int, travellers: int, tier: str = "mid", 
     Returns:
         dict with total_inr and per_person_per_day_inr.
     """
-    per_day = (_llm_food_cost(region, tier) if region else None) or _DEFAULT_FOOD_PER_DAY.get(tier, 900.0)
+    estimate = _llm_food_cost(region, tier) if region else None
+    per_day = estimate or _DEFAULT_FOOD_PER_DAY.get(tier, 900.0)
     total = per_day * duration_days * travellers
-    return {"total_inr": round(total, 2), "per_person_per_day_inr": per_day}
+    return {"total_inr": round(total, 2), "per_person_per_day_inr": per_day, "source": "model" if estimate else "baseline allowance"}
 
 
 @tool(parse_docstring=True)
@@ -139,6 +142,11 @@ def reconcile_activity_costs(budget, itinerary, activity_costs: dict[str, float]
     activities_total = round(per_person * max(travellers, 1), 2)
     total = round(budget.hotels_inr + budget.food_inr + budget.transport_inr + budget.misc_inr + activities_total, 2)
     items = [li for li in budget.line_items if li.category != "activities"]
+    missing = [entry for entry in budget.unpriced_items if not entry.startswith("Entry fee for ")]
+    missing.extend(
+        f"Entry fee for {item.activity_name}"
+        for day in itinerary.days for item in day.items if item.kind == "activity" and not item.cost_known
+    )
     items.insert(min(2, len(items)), BudgetLineItem(category="activities", amount_inr=activities_total))
     return budget.model_copy(
         update={
@@ -146,5 +154,6 @@ def reconcile_activity_costs(budget, itinerary, activity_costs: dict[str, float]
             "total_inr": total,
             "over_budget_by_inr": round(max(0.0, total - budget.ceiling_inr), 2),
             "line_items": items,
+            "unpriced_items": list(dict.fromkeys(missing)),
         }
     )

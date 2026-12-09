@@ -2,7 +2,6 @@
 code does with a decision: which agent re-runs, that instructions persist, and that questions change nothing."""
 from __future__ import annotations
 
-import itertools
 import json
 
 import pytest
@@ -14,7 +13,6 @@ from models.schemas import BudgetBreakdown, Disruption, DisruptionType, Hotel, I
 from orchestration.state import initial_state
 from tests.conftest import assert_plan_is_coherent
 
-_ids = itertools.count(1)
 pytestmark = pytest.mark.usefixtures("use_scripted_analyst")
 
 
@@ -26,15 +24,15 @@ def client():
 def _stream(client, thread_id):
     with client.stream("GET", f"/api/plan/{thread_id}/stream") as res:
         text = "".join(res.iter_text())
-    events = [json.loads(line[5:]) for line in text.split("\n\n") if line.startswith("data:")]
+    events = [json.loads(line[5:]) for line in text.splitlines() if line.startswith("data:")]
     assert not [e for e in events if e["type"] == "error"], events
     return next(e for e in events if e["type"] == "done"), {e.get("agent") for e in events if e["type"] == "step_start"}
 
 
 @pytest.fixture
 def plan(client):
-    thread_id = f"edit-{next(_ids)}"
-    client.post("/api/plan", json={"message": "5 day trip to Kerala for 2 people, budget 60000, love nature and adventure, relaxed pace.", "thread_id": thread_id})
+    message = "5 day trip to Kerala for 2 people, budget 60000, love nature and adventure, relaxed pace."
+    thread_id = client.post("/api/plan", json={"message": message}).json()["thread_id"]
     done, _ = _stream(client, thread_id)
     assert_plan_is_coherent(done, why="the plan every edit test starts from")
     return thread_id, done
@@ -66,6 +64,19 @@ def test_adding_a_city_reenters_at_destination(client, plan, scripted_llm):
     scripted_llm([{"intent": "modify", "route_to": "destination_agent", "summary": f"Add {city}", "add_cities": [city]}])
     done, _ = _revise(client, thread_id, f"add {city}")
     assert done["reran_from"] == "destination_agent" and city in done["route"]["ordered_destinations"]
+
+
+def test_prompt_can_change_a_saved_trips_final_stop(client, scripted_llm):
+    thread_id = client.post("/api/sample").json()["thread_id"]
+    before = client.get(f"/api/itinerary/{thread_id}").json()
+    scripted_llm([{
+        "intent": "modify", "route_to": "destination_agent", "summary": "Finish in Munnar",
+        "spec_patch": {"end_city": "Munnar"},
+    }])
+    done, _ = _revise(client, thread_id, "Finish the trip in Munnar instead.")
+    assert set(done["route"]["ordered_destinations"]) == set(before["route"]["ordered_destinations"])
+    assert done["itinerary"]["days"][-1]["destination"] == "Munnar"
+    assert done["route"]["return_leg"] is None
 
 
 def test_hotel_edit_reenters_at_budget(client, plan, scripted_llm):
@@ -156,7 +167,7 @@ def test_reconnecting_the_stream_after_a_restart_recovers_the_plan(client, plan)
     graph_module._compiled_graph = None  # a new process has an empty in-memory checkpointer
     res = client.get(f"/api/plan/{thread_id}/stream")
     assert res.status_code == 200
-    events = [json.loads(line[5:]) for line in res.text.split("\n\n") if line.startswith("data:")]
+    events = [json.loads(line[5:]) for line in res.text.splitlines() if line.startswith("data:")]
     assert not [e for e in events if e["type"] == "error"], events
     done = next(e for e in events if e["type"] == "done")
     assert done["itinerary"]["days"] == first["itinerary"]["days"]
@@ -304,7 +315,7 @@ def test_a_reported_closure_is_handled_before_an_unrelated_budget_problem():
     """Seen live: after a landslide closed Munnar, an over-budget flag came first, iterations ran out, and Munnar stayed in the plan."""
     state = _critic_state([_day(1), _day(2)])
     state["budget_breakdown"] = BudgetBreakdown(total_inr=150000, ceiling_inr=100000)
-    state["disruptions"] = [Disruption(type=DisruptionType.CLOSURE, target="X", description="landslide", day=1)]
+    state["disruptions"] = [Disruption(type=DisruptionType.CLOSURE, target="X", description="landslide")]
     directive = critic_replanner_node(state)["replan_directives"][0]
     assert directive.constraints["issue"] == "CLOSURE" and directive.target_agent == "destination_agent"
 
@@ -363,7 +374,7 @@ def test_a_sight_listed_under_two_stops_is_visited_once():
     state = initial_state("x")
     spec = TripSpec(destination_region="Kerala, India", duration_days=4, budget_inr=90000, travellers=2, raw_input="4 days in Kerala")
     state["trip_spec"] = spec
-    import tools.foursquare_api as fsq
+    import tools.places as fsq
     fsq._attraction_cache.clear()
     orig = destination.search_attractions
     destination.search_attractions = type("T", (), {"invoke": staticmethod(lambda a: list(same))})
@@ -600,14 +611,13 @@ def test_the_sample_trip_opens_and_can_be_edited_with_no_model(monkeypatch):
     assert client.get(f"/api/itinerary/{thread_id}").json()["itinerary"]["days"], "the plan is still there after a failed edit"
 
 
-def test_a_disruption_works_on_a_saved_plan_after_a_restart(client, plan):
-    """The disruption buttons must not depend on the plan still being in server memory."""
-    from orchestration.graph import get_graph
+def test_a_disruption_works_on_a_saved_plan_after_a_restart(client):
+    from services.itinerary_service import load_state
 
-    thread_id, _ = plan
-    fresh = client.post("/api/sample").json()["thread_id"]  # saved in SQLite only, never planned in this process
-    res = client.post("/api/disrupt", json={"thread_id": fresh, "type": "closure", "target": "Munnar", "description": "closed", "day": 1})
+    fresh = client.post("/api/sample").json()["thread_id"]
+    res = client.post("/api/disrupt", json={"thread_id": fresh, "type": "closure", "target": "Munnar", "description": "closed"})
     assert res.status_code == 200
-    saved = get_graph().get_state({"configurable": {"thread_id": fresh}}).values
-    assert [d.target for d in saved["disruptions"]] == ["Munnar"] and saved["selected_destinations"]
+    done, _ = _stream(client, fresh)
+    assert "Munnar" not in {day["destination"] for day in done["itinerary"]["days"]}
+    assert [event.target for event in load_state(fresh)["disruptions"]] == ["Munnar"]
     assert client.post("/api/disrupt", json={"thread_id": "no-such-plan", "type": "closure", "target": "X", "description": "x"}).status_code == 404

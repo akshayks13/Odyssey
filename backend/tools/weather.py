@@ -3,9 +3,12 @@ and the same dates last year as a seasonal guide when they are not."""
 from __future__ import annotations
 
 from datetime import date, timedelta
+import logging
 
 import httpx
 from langchain_core.tools import tool
+
+from tools.cache import ExpiringCache
 
 FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
@@ -21,7 +24,9 @@ _CONDITIONS = {
     95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail",
 }
 
-_cache: dict[tuple, list[dict]] = {}
+_cache = ExpiringCache(30 * 60)
+_client = httpx.Client()
+_logger = logging.getLogger(__name__)
 
 
 def _is_rainy(rain_mm: float, rain_chance: float | None) -> bool:
@@ -30,18 +35,18 @@ def _is_rainy(rain_mm: float, rain_chance: float | None) -> bool:
 
 def _fetch(lat: float, lng: float, start: date, end: date, historical: bool) -> list[dict]:
     key = (round(lat, 2), round(lng, 2), start, end, historical)
-    if key in _cache:
-        return _cache[key]
+    if (cached := _cache.get(key)) is not None:
+        return cached
     fields = "weather_code,temperature_2m_max,temperature_2m_min,precipitation_sum"
     if not historical:
         fields += ",precipitation_probability_max"
     for attempt in range(2):  # one retry: a passing network blip should not remove the weather
         try:
-            resp = httpx.get(
+            resp = _client.get(
                 ARCHIVE_URL if historical else FORECAST_URL,
                 params={"latitude": lat, "longitude": lng, "daily": fields, "timezone": "auto",
                         "start_date": start.isoformat(), "end_date": end.isoformat()},
-                timeout=10.0,
+                timeout=6.0,
             )
             resp.raise_for_status()
             break
@@ -55,7 +60,11 @@ def _fetch(lat: float, lng: float, start: date, end: date, historical: bool) -> 
             values = daily.get(name) or []
             return values[i] if i < len(values) else None
 
-        rain_mm = float(at("precipitation_sum") or 0)
+        amount = at("precipitation_sum")
+        code = at("weather_code")
+        if amount is None and code is None:
+            continue
+        rain_mm = float(amount or 0)
         chance = at("precipitation_probability_max")
         rows.append(
             {
@@ -64,11 +73,12 @@ def _fetch(lat: float, lng: float, start: date, end: date, historical: bool) -> 
                 "tmax": at("temperature_2m_max"),
                 "rain_mm": round(rain_mm, 1),
                 "rain_chance": None if chance is None else int(chance),
-                "condition": _CONDITIONS.get(int(at("weather_code") or 0), "Unknown"),
+                "condition": _CONDITIONS.get(code, "Unknown"),
                 "rainy": _is_rainy(rain_mm, None if chance is None else float(chance)),
             }
         )
-    _cache[key] = rows
+    if rows:
+        _cache[key] = rows
     return rows
 
 
@@ -84,33 +94,56 @@ def trip_weather(place: str, start_date: str, days: int = 1) -> dict:
     same calendar day last year, marked as such. Never raises: a failure returns source "unavailable"."""
     from tools.mapbox_api import geocode_location
 
+    unavailable = {"source": "unavailable", "days": [], "rainy_dates": [], "summary": "Weather unavailable"}
     try:
         start = date.fromisoformat(start_date) if start_date else date.today()
         geo = geocode_location.invoke({"place_name": place})
         if geo["lat"] is None:
-            raise ValueError("unknown place")
+            return unavailable
         horizon = date.today() + timedelta(days=FORECAST_HORIZON_DAYS)
-        trip_days = [start + timedelta(days=i) for i in range(max(1, days))]
-        near, far = [d for d in trip_days if d <= horizon], [d for d in trip_days if d > horizon]
-        rows: list[dict] = []
-        if near:
-            rows += [{**r, "source": "forecast"} for r in _fetch(geo["lat"], geo["lng"], near[0], near[-1], False)]
-        if far:
-            past = _fetch(geo["lat"], geo["lng"], _same_day_last_year(far[0]), _same_day_last_year(far[-1]), True)
-            rows += [{**r, "date": d.isoformat(), "source": "last year"} for r, d in zip(past, far)]
-    except Exception:  # noqa: BLE001 — weather is advice, never a reason to fail a plan
-        return {"source": "unavailable", "days": [], "rainy_dates": [], "summary": "Weather unavailable"}
+        trip_days = [start + timedelta(days=i) for i in range(max(1, min(30, days)))]
+    except (ValueError, TypeError, OverflowError):
+        return unavailable
 
-    rainy = [r["date"] for r in rows if r["rainy"]]
+    def fetch(begin, end, historical):
+        try:
+            return _fetch(geo["lat"], geo["lng"], begin, end, historical)
+        except Exception as exc:
+            _logger.debug("Weather lookup failed with %s", type(exc).__name__)
+            return []
+
+    near = [d for d in trip_days if d <= horizon]
+    far = [d for d in trip_days if d > horizon]
+    rows: list[dict] = []
+    if near:
+        rows.extend({**row, "source": "forecast"} for row in fetch(near[0], near[-1], False))
+    if far:
+        date_map = {day: _same_day_last_year(day) for day in far}
+        archived = {row["date"]: row for row in fetch(min(date_map.values()), max(date_map.values()), True)}
+        for day, comparison in date_map.items():
+            if (row := archived.get(comparison.isoformat())) is not None:
+                rows.append({**row, "date": day.isoformat(), "source": "last year"})
+    if not rows:
+        return unavailable
+
+    rainy = [row["date"] for row in rows if row["rainy"]]
     temps = [(r["tmin"], r["tmax"]) for r in rows if r["tmin"] is not None and r["tmax"] is not None]
     sources = {r["source"] for r in rows}
-    overall = "mixed" if len(sources) > 1 else (sources.pop() if sources else "unavailable")
+    overall = "mixed" if len(sources) > 1 else sources.pop()
     bits = []
     if temps:
         bits.append(f"{min(t[0] for t in temps):.0f}–{max(t[1] for t in temps):.0f}°C")
-    bits.append(f"rain likely on {len(rainy)} of {len(rows)} days" if rainy else "mostly dry")
-    if overall != "forecast":
-        bits.append("typical for these dates (last year)")
+    if overall == "forecast":
+        bits.append(f"rain likely on {len(rainy)} of {len(rows)} days" if rainy else "mostly dry in forecast")
+    elif overall == "last year":
+        bits.append(f"rain on {len(rainy)} of {len(rows)} days last year")
+    else:
+        forecast = [row for row in rows if row["source"] == "forecast"]
+        history = [row for row in rows if row["source"] == "last year"]
+        bits.append(f"forecast rain on {sum(row['rainy'] for row in forecast)} of {len(forecast)} days")
+        bits.append(f"rain on {sum(row['rainy'] for row in history)} of {len(history)} days last year")
+    if len(rows) < len(trip_days):
+        bits.append("weather missing for some dates")
     return {"source": overall, "days": rows, "rainy_dates": rainy, "summary": ", ".join(bits)}
 
 
@@ -129,7 +162,8 @@ def check_weather_disruptions(destinations: list[str], start_date: str = "", day
     issues = []
     for place in destinations:
         weather = trip_weather(place, start_date, days)
-        stormy = [r["date"] for r in weather["days"] if "thunder" in r["condition"].lower()]
-        if weather["rainy_dates"] or stormy:
+        forecast = [r for r in weather["days"] if r["source"] == "forecast"]
+        stormy = [r["date"] for r in forecast if "thunder" in r["condition"].lower()]
+        if any(r["rainy"] for r in forecast) or stormy:
             issues.append({"destination": place, "message": weather["summary"] + (f"; storms on {', '.join(stormy)}" if stormy else ""), "source": weather["source"]})
     return {"issues": issues}

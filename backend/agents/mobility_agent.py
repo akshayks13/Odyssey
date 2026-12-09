@@ -19,38 +19,43 @@ The code uses `get_directions` (road quotes) and `calculate_route_cost`.
 from __future__ import annotations
 
 import re
+from datetime import date, timedelta
 
 from algorithms.astar import astar_route_search, build_travel_graph
+from algorithms.planning import city_key, plan_stays
 from llm import agent_trace, get_llm, llm_decide
-from models.schemas import DisruptionType, EditLocks, Route, RouteLeg, TransportMode
+from models.errors import PlanningError
+from models.schemas import Coordinates, DisruptionType, EditLocks, Route, RouteLeg, TransportMode
 from orchestration.state import TripState
 from tools.cost_calculator import ROAD_VEHICLES, calculate_route_cost, estimate_road_cost
-from tools.mapbox_api import get_directions
+from tools.mapbox_api import geocode_location, get_directions
 from tools.travel_market import check_transport_disruptions, search_public_transport
 
 _MODES = {m.value for m in TransportMode}
 
 
-def _pair(origin: str, destination: str) -> str:
+def leg_key(origin: str, destination: str) -> str:
     return f"{origin}|{destination}"
 
 
-def _leg(origin: str, destination: str, quote: dict, mode: str, travellers: int, available: bool = True, vehicle: str | None = None) -> RouteLeg:
+def priced_leg(origin: str, destination: str, quote: dict, mode: str, travellers: int, available: bool = True, vehicle: str | None = None) -> RouteLeg:
     """Air and rail quotes are per seat. A road hop is priced for the whole group by the vehicle the model chose."""
     hours = float(quote.get("duration_hours") or 0)
+    if not available:
+        return RouteLeg(origin=origin, destination=destination, mode=TransportMode(mode), available=False,
+                        source="unavailable", reason=quote.get("reason") or "No usable travel estimate")
     if mode == "road":
         priced = estimate_road_cost.invoke({"distance_km": float(quote.get("distance_km") or 0), "travellers": travellers, "vehicle": vehicle or "taxi"})
         vehicle = priced["vehicle"]
         cost = priced["cost_inr"] * float(quote.get("cost_multiplier") or 1.0)  # a strike makes the journey dearer
-        summary = f"Road ({ROAD_VEHICLES[vehicle]['label']}) {origin}→{destination} · {hours:.1f}h · ₹{int(cost):,}"
+        summary = f"Road · {ROAD_VEHICLES[vehicle]['label']} · {origin} → {destination}"
         if vehicle == "bus" and travellers > 1:
-            summary += f" for {travellers}"
+            summary += f" · {travellers} seats"
     else:
         vehicle = None
         cost = float(quote.get("cost_inr") or 0) * travellers
         summary = quote.get("summary") or f"{mode.title()} {origin}→{destination} · {hours:.1f}h"
-        if travellers > 1:
-            summary += f" each · ₹{int(cost):,} for {travellers}"
+
     return RouteLeg(
         origin=origin,
         destination=destination,
@@ -80,18 +85,38 @@ def mobility_agent_node(state: TripState) -> dict:
             "agent_messages": ["Mobility Agent: no destinations available to route."],
         }
 
-    transport_disrupted = {d.target for d in disruptions if d.type == DisruptionType.TRANSPORT}
+    transport_events = [d for d in disruptions if d.type == DisruptionType.TRANSPORT]
+    transport_disrupted = {d.target for d in transport_events if d.day is None}
     travel_date = spec.start_date if spec and spec.start_date else ""
     travellers = spec.travellers if spec else 1
     origin_city = (spec.origin_city or "").strip() if spec else ""
-    if origin_city.lower() in {n.lower() for n in names}:
+    if city_key(origin_city) in {city_key(n) for n in names}:
         origin_city = ""
+    end = next((name for name in names if city_key(name) == city_key(spec.end_city)), None) if spec and spec.end_city else None
+    if spec and spec.end_city and end is None:
+        raise PlanningError(f"Couldn’t use {spec.end_city} as the final stop.", "end_city_unavailable")
+    return_home = bool(origin_city and not end and (spec is None or spec.return_to_origin))
+    coords = {city.name: city.coordinates for city in selected}
+    if origin_city:
+        geo = geocode_location.invoke({"place_name": origin_city})
+        if geo.get("lat") is not None and geo.get("lng") is not None:
+            coords[origin_city] = Coordinates(lat=geo["lat"], lng=geo["lng"])
+    road_cache: dict[tuple[str, str], dict] = {}
 
     def road_quote(origin: str, destination: str) -> dict:
-        quote = dict(get_directions.invoke({"origin": origin, "destination": destination}))
+        key = (origin, destination)
+        if key in road_cache:
+            return road_cache[key]
+        args = {"origin": origin, "destination": destination}
+        if origin in coords:
+            args["origin_coordinates"] = coords[origin].model_dump()
+        if destination in coords:
+            args["destination_coordinates"] = coords[destination].model_dump()
+        quote = dict(get_directions.invoke(args))
         if origin in transport_disrupted or destination in transport_disrupted:  # a strike: slower and pricier
             quote["duration_hours"] = float(quote.get("duration_hours") or 0) * 5
             quote["cost_multiplier"] = 3.0
+        road_cache[key] = quote
         return quote
 
     def road_costs(quote: dict) -> dict:
@@ -101,20 +126,30 @@ def mobility_agent_node(state: TripState) -> dict:
     # 1. Visit order: weighted A* over Mapbox road times, from whichever start city is quickest overall.
     cap = spec.constraints.max_daily_travel_hours if spec else 4.0
     graph = build_travel_graph(names, lambda o, d: road_quote(o, d))
-    search = min(
-        (astar_route_search(graph, start, names, max_daily_travel_hours=cap) for start in names),
-        key=lambda r: r["total_time_hours"],
-    )
+    searches = [astar_route_search(graph, start, names, max_daily_travel_hours=cap, end=end)
+                for start in names if start != end or len(names) == 1]
+
+    def route_objective(result: dict):
+        order = result["order"]
+        home_legs = [road_quote(origin_city, order[0])] if origin_city else []
+        if return_home:
+            home_legs.append(road_quote(order[-1], origin_city))
+        home_hours = sum(q["duration_hours"] if q.get("source") != "unavailable" else 999 for q in home_legs)
+        return (-len(order), result["objective_hours"] + home_hours, result["total_time_hours"])
+
+    search = min(searches, key=route_objective)
     order = search["order"]
+    if end and order[-1] != end:
+        raise PlanningError(f"Couldn’t reach {end} as the final stop on this route.", "end_city_unavailable")
 
     # 2. Every hop, with its road quote. The LLM chooses the mode for each.
     hops: list[tuple[str, str]] = []
     if origin_city:
         hops.append((origin_city, order[0]))
     hops += list(zip(order, order[1:]))
-    if origin_city:
+    if return_home:
         hops.append((order[-1], origin_city))
-    road = {_pair(o, d): road_quote(o, d) for o, d in hops}
+    road = {leg_key(o, d): road_quote(o, d) for o, d in hops}
 
     sent_back = [d.reason for d in state.get("replan_directives", []) if d.target_agent == "mobility_agent"]
     decision = llm_decide(
@@ -148,9 +183,10 @@ def mobility_agent_node(state: TripState) -> dict:
             + (f" The reviewer sent this back because: {'; '.join(sent_back)}." if sent_back else "")
         ),
     )
+    raw_modes = decision.get("modes")
     modes = {
         "|".join(part.strip() for part in re.split(r"\||→|->", str(k)) if part.strip()): str(v).lower()
-        for k, v in (decision.get("modes") or {}).items()
+        for k, v in (raw_modes.items() if isinstance(raw_modes, dict) else ())
         if str(v).lower() in _MODES
     }
     if locks.preferred_mode in _MODES:
@@ -161,25 +197,62 @@ def mobility_agent_node(state: TripState) -> dict:
 
     # 3. Build the legs. A drive longer than the daily travel limit is not recommended unless the traveller asked for
     # road: look for a flight or train and take the fastest. If no quote is available, stay on the road.
-    def make_leg(origin: str, destination: str) -> RouteLeg:
-        pair = _pair(origin, destination)
-        mode = modes.get(pair, "road")
-        available = destination not in transport_disrupted
-        road_hours = float(road[pair]["duration_hours"])
-        too_long = mode == "road" and road_hours > cap and locks.preferred_mode != "road"
-        options = ["air", "rail"] if too_long else ([mode] if mode in ("air", "rail") else [])
+    def leg_dates(blocks):
+        offset = 0
+        days = {}
+        for block in blocks:
+            days[block.destination] = offset + 1
+            offset += block.days
+        if return_home:
+            days[origin_city] = spec.duration_days if spec else 1
+        return days
+
+    def make_leg(origin: str, destination: str, day_number: int) -> RouteLeg:
+        pair = leg_key(origin, destination)
+        override = locks.leg_modes.get(pair)
+        mode = override.value if override else modes.get(pair, "road")
+        route_date = (date.fromisoformat(travel_date) + timedelta(days=day_number - 1)).isoformat() if travel_date else ""
+        event_targets = {event.target for event in transport_events if event.day == day_number}
+        road_data = road[pair].copy()
+        if origin in event_targets or destination in event_targets:
+            road_data["duration_hours"] = float(road_data["duration_hours"] or 0) * 5
+            road_data["cost_multiplier"] = 3.0
+        road_ok = road_data.get("source") != "unavailable"
+        affected = {origin, destination} & (transport_disrupted | event_targets)
+        if affected:
+            road_data["reason"] = "Duration and fare account for the simulated disruption."
+
+        road_hours = float(road_data["duration_hours"])
+        too_long = not override and mode == "road" and road_hours > cap and locks.preferred_mode != "road"
+        discover = too_long or (not override and not road_ok and mode == "road" and locks.preferred_mode != "road")
+        options = ["air", "rail"] if discover else ([mode] if mode in ("air", "rail") else [])
         quotes = []
-        for option in options:
-            quote = search_public_transport.invoke({"origin": origin, "destination": destination, "mode": option, "date": travel_date})
-            if quote.get("available") and (not too_long or float(quote["duration_hours"]) <= 0.6 * road_hours):  # materially faster, or the drive stays
+        for option in options if not affected else []:
+            quote = search_public_transport.invoke({"origin": origin, "destination": destination, "mode": option, "date": route_date})
+            if quote.get("available") and (not too_long or float(quote["duration_hours"]) <= 0.6 * road_hours):
                 quotes.append((option, quote))
         if quotes:
-            option, quote = min(quotes, key=lambda oq: float(oq[1]["duration_hours"])) if too_long else quotes[0]
-            return _leg(origin, destination, quote, option, travellers, available)
-        return _leg(origin, destination, road[pair], "road", travellers, available, vehicle)
+            option, quote = min(quotes, key=lambda item: float(item[1]["duration_hours"]))
+            leg = priced_leg(origin, destination, quote, option, travellers, not affected)
+        elif override and mode != "road" and not affected:
+            leg = priced_leg(origin, destination, {"reason": "No usable estimate for your selected transport mode."}, mode, travellers, False)
+        else:
+            leg = priced_leg(origin, destination, road_data, "road", travellers, road_ok,
+                             "taxi" if override == TransportMode.ROAD else vehicle)
+        return leg.model_copy(update={"date": route_date or None, "origin_coordinates": coords.get(origin),
+                                      "destination_coordinates": coords.get(destination)})
 
-    legs = [make_leg(o, d) for o, d in hops]
-    return_leg = legs.pop() if origin_city else None
+    duration = spec.duration_days if spec else len(order)
+    counts = {name: len(acts) for name, acts in state.get("candidate_activities", {}).items()}
+    initial = plan_stays(order, duration, {dest: road[leg_key(o, dest)]["duration_hours"] for o, dest in hops}, counts)
+    start_days = leg_dates(initial)
+    legs = [make_leg(o, d, start_days.get(d, 1)) for o, d in hops]
+    stay_plan = plan_stays(order, duration, {leg.destination: leg.duration_hours for leg in legs}, counts)
+    travel_days = leg_dates(stay_plan)
+    if travel_days != start_days:
+        legs = [leg if travel_days.get(d) == start_days.get(d) else make_leg(o, d, travel_days.get(d, 1))
+                for leg, (o, d) in zip(legs, hops)]
+    return_leg = legs.pop() if return_home else None
 
     total = [*legs, *([return_leg] if return_leg else [])]
     route = Route(
@@ -206,4 +279,4 @@ def mobility_agent_node(state: TripState) -> dict:
             + ([f"road by {ROAD_VEHICLES[vehicle]['label']}"] if any(l.mode.value == "road" for l in total) else [])
         ),
     )
-    return {"route": route, "agent_meta": meta, "agent_messages": [message]}
+    return {"route": route, "stay_plan": stay_plan, "agent_meta": meta, "agent_messages": [message]}

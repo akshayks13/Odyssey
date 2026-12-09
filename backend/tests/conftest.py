@@ -9,6 +9,7 @@ os.environ["ODYSSEY_DB_PATH"] = os.path.join(tempfile.mkdtemp(prefix="odyssey-te
 os.environ["LANGSMITH_TRACING"] = "false"
 os.environ["LANGCHAIN_TRACING_V2"] = "false"
 os.environ["ODYSSEY_DISABLE_LLM"] = "1"
+os.environ["ODYSSEY_JOB_LIMIT_PER_HOUR"] = "500"
 os.environ["FOURSQUARE_API_KEY"] = ""
 os.environ["MAPBOX_API_KEY"] = ""
 
@@ -246,12 +247,12 @@ def install_fake_world(patch):
     """Point every data source at the fake world. `patch` is a MonkeyPatch (function or module scoped)."""
     patch.setattr("tools.mapbox_api._nominatim", fake_nominatim)
     patch.setattr("tools.mapbox_api._osrm", fake_osrm)
-    for module in ("tools.foursquare_api", "tools.travel_market", "tools.cost_calculator", "agents.budget_agent"):
+    for module in ("tools.places", "tools.travel_market", "tools.cost_calculator", "agents.budget_agent"):
         patch.setattr(f"{module}.llm_json", fake_llm_json)
-    patch.setattr("tools.foursquare_api.get_llm", lambda: object())
-    patch.setattr("tools.foursquare_api.llm_decide", fake_llm_decide)
+    patch.setattr("tools.places.get_llm", lambda: object())
+    patch.setattr("tools.places.llm_decide", fake_llm_decide)
     patch.setattr("tools.weather._fetch", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("offline")))
-    for cache in ("tools.foursquare_api._destination_cache", "tools.foursquare_api._attraction_cache", "tools.travel_market._hotel_cache",
+    for cache in ("tools.places._destination_cache", "tools.places._attraction_cache", "tools.travel_market._hotel_cache",
                   "tools.travel_market._transport_cache", "tools.cost_calculator._food_cache", "tools.mapbox_api._geocode_cache",
                   "tools.mapbox_api._directions_cache"):
         module, name = cache.rsplit(".", 1)
@@ -336,3 +337,10 @@ def assert_plan_is_coherent(done: dict, *, why: str = "") -> None:
 
     # Nothing is ever wrong-but-quiet.
     assert done.get("valid") or done.get("issues"), f"invalid with no issue to explain it{where}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def initialize_test_storage():
+    from services.job_store import init_storage
+
+    init_storage()

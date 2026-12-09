@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="510" viewBox="0 0 1040 510" role="img" aria-labelledby="title description">
+  <title id="title">Odyssey architecture</title>
+  <desc id="description">The browser uses Next.js to reach FastAPI. FastAPI queues jobs in SQLite. The worker runs LangGraph stages for discovery, routing, budgets, scheduling, and validation, then publishes the result and progress to SQLite for the browser.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0 0l10 5-10 5z" fill="#1e5c55"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #24201b; }
+      .title { font-family: Georgia, serif; font-size: 31px; font-weight: 600; }
+      .label { font-size: 17px; font-weight: 700; }
+      .small { font-size: 14px; fill: #62584f; }
+      .section { font-size: 15px; fill: #1e5c55; font-weight: 700; }
+      .box { fill: #fffdf8; stroke: #dbcbbd; }
+      .flow { fill: none; stroke: #1e5c55; stroke-width: 2; marker-end: url(#arrow); }
+    </style>
+  </defs>
+  <rect x="1" y="1" width="1038" height="508" rx="26" fill="#f8f4ed" stroke="#e6dccf"/>
+  <text x="35" y="55" class="title">From trip prompt to saved itinerary</text>
+  <text x="36" y="82" class="small">Odyssey application architecture</text>
+  <g transform="translate(36 110)">
+    <rect width="202" height="77" rx="13" class="box"/>
+    <text x="17" y="30" class="label">Browser</text>
+    <text x="17" y="54" class="small">Prompt, trip editor and map</text>
+  </g>
+  <g transform="translate(293 110)">
+    <rect width="202" height="77" rx="13" class="box"/>
+    <text x="17" y="30" class="label">Next.js</text>
+    <text x="17" y="54" class="small">Same-origin API forwarding</text>
+  </g>
+  <g transform="translate(550 110)">
+    <rect width="202" height="77" rx="13" class="box"/>
+    <text x="17" y="30" class="label">FastAPI</text>
+    <text x="17" y="54" class="small">Trips, jobs and live events</text>
+  </g>
+  <g transform="translate(805 110)">
+    <rect width="198" height="77" rx="13" fill="#e4efe9" stroke="#b2ccc1"/>
+    <text x="17" y="30" class="label">SQLite</text>
+    <text x="17" y="54" class="small">Jobs, events and revisions</text>
+  </g>
+  <path d="M242 148h46" class="flow"/>
+  <path d="M499 148h46" class="flow"/>
+  <path d="M756 148h44" class="flow"/>
+  <path d="M904 190v55" class="flow"/>
+  <text x="884" y="217" text-anchor="end" class="small">Claims queued jobs and writes results</text>
+  <rect x="36" y="250" width="967" height="149" rx="17" fill="#e4efe9" stroke="#b2ccc1"/>
+  <text x="55" y="280" class="section">Planning worker · LangGraph</text>
+  <g transform="translate(54 298)" text-anchor="middle">
+    <g><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Analyse</text></g>
+    <g transform="translate(160)"><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Discover</text></g>
+    <g transform="translate(320)"><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Route</text></g>
+    <g transform="translate(480)"><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Budget</text></g>
+    <g transform="translate(640)"><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Schedule</text></g>
+    <g transform="translate(800)"><rect width="132" height="55" rx="10" class="box"/><text x="66" y="33" class="label">Validate</text></g>
+    <path d="M135 27h20" class="flow"/>
+    <path d="M295 27h20" class="flow"/>
+    <path d="M455 27h20" class="flow"/>
+    <path d="M615 27h20" class="flow"/>
+    <path d="M775 27h20" class="flow"/>
+  </g>
+  <text x="55" y="380" class="small">Edits and validation retries restart at the affected stage.</text>
+  <text x="920" y="380" text-anchor="end" class="small">Weighted A* for routes · OR-Tools for scheduling</text>
+  <g transform="translate(36 421)">
+    <rect width="474" height="54" rx="11" class="box"/>
+    <text x="16" y="33" class="small">Gemini for interpretation and estimates · Groq optional</text>
+  </g>
+  <g transform="translate(529 421)">
+    <rect width="474" height="54" rx="11" class="box"/>
+    <text x="16" y="33" class="small">Geocoding, road routes and weather · MapLibre display</text>
+  </g>
+</svg>
