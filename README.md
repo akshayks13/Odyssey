@@ -13,23 +13,23 @@
 ## Screenshots
 
 <p align="center">
-  <a href="docs/screenshots/odyssey-home.png"><img src="docs/screenshots/previews/odyssey-home.webp" width="336" title="Trip planner" alt="Odyssey homepage with a wide trip prompt and example trips"></a>
-  <a href="docs/screenshots/odyssey-trip.png"><img src="docs/screenshots/previews/odyssey-trip.webp" width="336" title="Sample itinerary" alt="Odyssey sample itinerary showing Planning progress, Today view, and Trip check"></a>
+  <a href="docs/screenshots/odyssey-home.png"><img src="docs/screenshots/odyssey-home.png" width="336" title="Trip planner" alt="Odyssey homepage with a wide trip prompt and example trips"></a>
+  <a href="docs/screenshots/odyssey-trip.png"><img src="docs/screenshots/odyssey-trip.png" width="336" title="Sample itinerary" alt="Odyssey sample itinerary showing Planning progress, Today view, and Trip check"></a>
   <br><br>
-  <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/previews/01-planning-progress.webp" width="336" title="Planning progress" alt="Planner stages with completion, tool, and model details"></a>
-  <a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/previews/04-planning-review-and-today.webp" width="336" title="Planning review and day preview" alt="Itinerary showing the planning review and daily travel details"></a>
+  <a href="docs/screenshots/01-planning-progress.png"><img src="docs/screenshots/01-planning-progress.png" width="280" title="Planning progress" alt="Planner stages with completion, tool, and model details"></a>
+  <a href="docs/screenshots/04-planning-review-and-today.png"><img src="docs/screenshots/04-planning-review-and-today.png" width="336" title="Planning review and day preview" alt="Itinerary showing the planning review and daily travel details"></a>
   <br><br>
-  <a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/previews/02-route-map.webp" width="336" title="Route map" alt="Interactive route map with a day filter and selectable stops"></a>
-  <a href="docs/screenshots/03-day-schedule.png"><img src="docs/screenshots/previews/03-day-schedule.webp" width="336" title="Day-by-day schedule" alt="Daily itinerary with timed activities, meals, and stop controls"></a>
+  <a href="docs/screenshots/02-route-map.png"><img src="docs/screenshots/02-route-map.png" width="336" title="Route map" alt="Interactive route map with a day filter and selectable stops"></a>
+  <a href="docs/screenshots/03-day-schedule.png"><img src="docs/screenshots/03-day-schedule.png" width="336" title="Day-by-day schedule" alt="Daily itinerary with timed activities, meals, and stop controls"></a>
   <br><br>
-  <a href="docs/screenshots/05-budget-chart-and-disruptions.png"><img src="docs/screenshots/previews/05-budget-chart-and-disruptions.webp" width="336" title="Budget and disruptions" alt="Estimated cost breakdown and disruption simulation controls"></a>
-  <a href="docs/screenshots/06-planning-retry.png"><img src="docs/screenshots/previews/06-planning-retry.webp" width="336" title="Planning retry" alt="Interrupted planning run with a retry action"></a>
+  <a href="docs/screenshots/05-budget-chart-and-disruptions.png"><img src="docs/screenshots/05-budget-chart-and-disruptions.png" width="336" title="Budget and disruptions" alt="Estimated cost breakdown and disruption simulation controls"></a>
+  <a href="docs/screenshots/06-planning-retry.png"><img src="docs/screenshots/06-planning-retry.png" width="336" title="Planning retry" alt="Interrupted planning run with a retry action"></a>
   <br><br>
-  <a href="docs/screenshots/07-transport-comparison.png"><img src="docs/screenshots/previews/07-transport-comparison.webp" width="336" title="Transport comparison" alt="Current transfer and a sample alternative with estimated time and group cost differences"></a>
-  <a href="docs/screenshots/08-transport-preview.png"><img src="docs/screenshots/previews/08-transport-preview.webp" width="336" title="Transport change preview" alt="Preview of a transport switch showing schedule and budget changes before applying"></a>
+  <a href="docs/screenshots/07-transport-comparison.png"><img src="docs/screenshots/07-transport-comparison.png" width="336" title="Transport comparison" alt="Current transfer and a sample alternative with estimated time and group cost differences"></a>
+  <a href="docs/screenshots/08-transport-preview.png"><img src="docs/screenshots/08-transport-preview.png" width="336" title="Transport change preview" alt="Preview of a transport switch showing schedule and budget changes before applying"></a>
 </p>
 
-<p align="center">Select any preview to open the full-size screenshot.</p>
+<p align="center">Select any screenshot to open it at full size.</p>
 
 ## What you can do
 
